@@ -160,14 +160,17 @@ The diagrams below describe the distributed implementation. The in-process cache
 ```mermaid
 flowchart LR
     C[HTTP consumer] --> A[ASP.NET Core API replicas]
-    A -->|Read snapshot and coordinate refresh| R[(Redis)]
-    A -->|Fetch ranking on demand| H[Hacker News API]
-    A -->|Read persisted snapshot| P[(PostgreSQL)]
+    A --> D[[Data source selection]]
+    D -->|Shared cache| R[(Redis)]
+    D -->|External refresh| H[Hacker News API]
+    D -->|Persistent fallback| P[(PostgreSQL)]
     A -->|Publish refreshed snapshot| B[Service Bus emulator]
     B -->|Deliver message| W[Persistence Worker]
     W -->|Transactional write| P
     B -->|Internal dependency| S[(SQL Server)]
 ```
+
+The **Data source selection** subprocess in the component overview is detailed in the [decision flow below](#data-source-selection).
 
 ### Data source selection
 
