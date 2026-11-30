@@ -5,6 +5,9 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
+using HackerNewsBestStories.Api.Controllers;
+using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using StackExchange.Redis;
 
 namespace HackerNewsBestStories.Tests;
@@ -173,6 +176,42 @@ public sealed class DistributedCacheTests
         Assert.Equal(0, publisher.Calls);
     }
 
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task NoAvailableSnapshot_AndUpstreamFailure_Returns503(bool redisUnavailable)
+    {
+        // Arrange
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var redis = new FakeRedis(null, allowRefresh: true, unavailable: redisUnavailable);
+        var postgres = new FakePostgres();
+        var hackerNews = new FakeHackerNews();
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+        var controller = new StoriesController(service, Options.Create(new HackerNewsOptions()))
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        // Act
+        var response = await controller.GetBestStories(5, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        var error = Assert.IsType<ObjectResult>(response.Result);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, error.StatusCode);
+        var problem = Assert.IsType<ProblemDetails>(error.Value);
+        Assert.Equal(StatusCodes.Status503ServiceUnavailable, problem.Status);
+        Assert.Null(response.Value);
+        Assert.Equal(redisUnavailable ? 1 : 2, postgres.Calls);
+        Assert.Equal(1, hackerNews.Calls);
+        Assert.Null(redis.StoredSnapshot);
+        Assert.Equal(0, redis.PublishCalls);
+        Assert.Equal(0, publisher.Calls);
+        Assert.Equal(redisUnavailable ? 0 : 1, redis.AcquireCalls);
+        Assert.Equal(redisUnavailable ? (TimeSpan?)null : TimeSpan.FromSeconds(15), redis.RetryDelay);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -201,6 +240,7 @@ public sealed class DistributedCacheTests
     {
         public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TimeSpan? RetryDelay { get; private set; }
         public int AcquireCalls { get; private set; }
         public int PublishCalls { get; private set; }
         public int ReadCalls { get; private set; }
@@ -224,7 +264,7 @@ public sealed class DistributedCacheTests
         public Task<bool> IsRetryDelayedAsync()
         {
             RefreshCalls++;
-            return Task.FromResult(!allowRefresh);
+            return Task.FromResult(!allowRefresh || RetryDelay.HasValue);
         }
 
         public Task<bool> PublishAsync(string token, StorySnapshot value)
@@ -238,6 +278,7 @@ public sealed class DistributedCacheTests
         public Task DelayRetryAsync(string token, TimeSpan duration)
         {
             RefreshCalls++;
+            RetryDelay = duration;
             return Task.CompletedTask;
         }
 
