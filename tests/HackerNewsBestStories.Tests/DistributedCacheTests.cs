@@ -265,6 +265,34 @@ public sealed class DistributedCacheTests
         Assert.Same(cached, publisher.PublishedSnapshot);
     }
 
+    [Fact]
+    public async Task PartialUpstreamFailure_PreservesPreviousRanking()
+    {
+        // Arrange
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var old = CreateSnapshot(now.AddHours(-8));
+        var redis = new FakeRedis(old, allowRefresh: true);
+        var hackerNews = new FakeHackerNews(succeed: true, failingStoryId: 10);
+        var postgres = new FakePostgres();
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+
+        // Act
+        var result = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
+        await redis.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(DataOrigin.Cache, result.Origin);
+        Assert.True(result.IsStale);
+        Assert.Equal(old.FetchedAt, result.FetchedAt);
+        Assert.Equal(old.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
+        Assert.Equal(11, hackerNews.Calls);
+        Assert.Same(old, redis.StoredSnapshot);
+        Assert.Equal(0, redis.PublishCalls);
+        Assert.Equal(0, publisher.Calls);
+        Assert.Equal(0, postgres.Calls);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -360,7 +388,7 @@ public sealed class DistributedCacheTests
         }
     }
 
-    private sealed class FakeHackerNews(bool succeed = false, Task? resume = null) : IHackerNewsClient
+    private sealed class FakeHackerNews(bool succeed = false, Task? resume = null, int? failingStoryId = null) : IHackerNewsClient
     {
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
@@ -380,6 +408,7 @@ public sealed class DistributedCacheTests
         {
             Interlocked.Increment(ref _calls);
             if (!succeed) throw new InvalidOperationException("Synthetic upstream failure.");
+            if (id == failingStoryId) throw new HttpRequestException("Synthetic story retrieval failure.");
             return Task.FromResult<HackerNewsItem?>(new HackerNewsItem
             {
                 Id = id,
