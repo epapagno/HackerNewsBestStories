@@ -48,6 +48,70 @@ public sealed class DistributedCacheTests
         Assert.Equal(0, publisher.Calls);
     }
 
+    [Theory]
+    [InlineData(6)]
+    [InlineData(8)]
+    public async Task StaleRedisSnapshot_ReturnsOldDataAndStartsRefresh(int ageHours)
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var snapshot = CreateSnapshot(now.AddHours(-ageHours));
+        var redis = new FakeRedis(snapshot, allowRefresh: true);
+        var hackerNews = new FakeHackerNews();
+        var postgres = new FakePostgres();
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+
+        var result = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
+        await redis.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(DataOrigin.Cache, result.Origin);
+        Assert.True(result.IsStale);
+        Assert.Equal(snapshot.FetchedAt, result.FetchedAt);
+        Assert.Equal(snapshot.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
+        Assert.Equal(1, redis.AcquireCalls);
+        Assert.Equal(1, hackerNews.Calls);
+        Assert.Equal(0, postgres.Calls);
+        Assert.Equal(0, publisher.Calls);
+    }
+
+    [Theory]
+    [InlineData(2, false)]
+    [InlineData(8, true)]
+    public async Task RedisMiss_RecoversPostgresSnapshotAndHydratesRedis(int ageHours, bool stale)
+    {
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var snapshot = CreateSnapshot(now.AddHours(-ageHours));
+        var redis = new FakeRedis(null, allowRefresh: true);
+        var hackerNews = new FakeHackerNews();
+        var postgres = new FakePostgres(snapshot);
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+
+        var result = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
+        await redis.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(DataOrigin.Local, result.Origin);
+        Assert.Equal(stale, result.IsStale);
+        Assert.Equal(snapshot.FetchedAt, result.FetchedAt);
+        Assert.Equal(snapshot.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
+        Assert.Equal(2, postgres.Calls);
+        Assert.Same(snapshot, redis.StoredSnapshot);
+        Assert.Equal(1, redis.PublishCalls);
+        Assert.Equal(stale ? 1 : 0, hackerNews.Calls);
+        Assert.Equal(0, publisher.Calls);
+    }
+
+    private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
+        new(fetchedAt, Enumerable.Range(1, 10)
+            .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
+                "tester", fetchedAt, 100 - id, id, id)).ToArray());
+
+    private static BestStoriesService CreateService(DateTimeOffset now, FakeRedis redis,
+        FakeHackerNews hackerNews, FakePostgres postgres, FakePublisher publisher) =>
+        new(hackerNews, Options.Create(new HackerNewsOptions { CacheSeconds = 21600 }),
+            NullLogger<BestStoriesService>.Instance, new FixedClock(now),
+            new TestLifetime(), redis, publisher, postgres);
+
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
@@ -61,27 +125,32 @@ public sealed class DistributedCacheTests
         public void StopApplication() { }
     }
 
-    private sealed class FakeRedis(StorySnapshot snapshot) : IRedisSnapshotStore
+    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false) : IRedisSnapshotStore
     {
+        public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
+        public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public int AcquireCalls { get; private set; }
+        public int PublishCalls { get; private set; }
         public int ReadCalls { get; private set; }
         public int RefreshCalls { get; private set; }
 
         public Task<StorySnapshot?> ReadAsync()
         {
             ReadCalls++;
-            return Task.FromResult<StorySnapshot?>(snapshot);
+            return Task.FromResult(StoredSnapshot);
         }
 
         public Task<bool> TryAcquireAsync(string token, TimeSpan duration)
         {
             RefreshCalls++;
-            return Task.FromResult(false);
+            AcquireCalls++;
+            return Task.FromResult(allowRefresh);
         }
 
         public Task<bool> IsRetryDelayedAsync()
         {
             RefreshCalls++;
-            return Task.FromResult(true);
+            return Task.FromResult(!allowRefresh);
         }
 
         public Task<bool> PublishAsync(string token, StorySnapshot value)
@@ -99,6 +168,7 @@ public sealed class DistributedCacheTests
         public Task ReleaseAsync(string token)
         {
             RefreshCalls++;
+            Released.TrySetResult();
             return Task.CompletedTask;
         }
     }
@@ -110,24 +180,24 @@ public sealed class DistributedCacheTests
         public Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
         {
             Calls++;
-            throw new InvalidOperationException("Hacker News must not be called for a fresh snapshot.");
+            throw new InvalidOperationException("Synthetic upstream failure.");
         }
 
         public Task<HackerNewsItem?> GetStoryAsync(int id, CancellationToken cancellationToken)
         {
             Calls++;
-            throw new InvalidOperationException("Hacker News must not be called for a fresh snapshot.");
+            throw new InvalidOperationException("Synthetic upstream failure.");
         }
     }
 
-    private sealed class FakePostgres : IPostgresSnapshotStore
+    private sealed class FakePostgres(StorySnapshot? snapshot = null) : IPostgresSnapshotStore
     {
         public int Calls { get; private set; }
 
         public Task<StorySnapshot?> ReadAsync(CancellationToken cancellationToken)
         {
             Calls++;
-            return Task.FromResult<StorySnapshot?>(null);
+            return Task.FromResult(snapshot);
         }
     }
 
