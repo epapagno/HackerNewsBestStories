@@ -156,7 +156,9 @@ public sealed class DistributedCacheTests
         public Task<bool> PublishAsync(string token, StorySnapshot value)
         {
             RefreshCalls++;
-            return Task.FromResult(false);
+            PublishCalls++;
+            StoredSnapshot = value;
+            return Task.FromResult(true);
         }
 
         public Task DelayRetryAsync(string token, TimeSpan duration)
