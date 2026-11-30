@@ -101,6 +101,46 @@ public sealed class DistributedCacheTests
         Assert.Equal(0, publisher.Calls);
     }
 
+    [Fact]
+    public async Task EmptyStores_FetchesFullRanking_CachesAndPublishesIt()
+    {
+        // Arrange
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var redis = new FakeRedis(null, allowRefresh: true);
+        var postgres = new FakePostgres();
+        var hackerNews = new FakeHackerNews(succeed: true);
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+
+        // Act
+        var result = await service.GetBestStoriesResultAsync(5, CancellationToken.None)
+            .WaitAsync(TimeSpan.FromSeconds(5));
+
+        // Assert
+        Assert.Equal(DataOrigin.External, result.Origin);
+        Assert.False(result.IsStale);
+        Assert.Equal(now, result.FetchedAt);
+        Assert.Equal(5, result.Stories.Count);
+        Assert.Equal(Enumerable.Range(1, 5), result.Stories.Select(s => s.Id));
+        Assert.Equal(2, postgres.Calls);
+        Assert.Equal(11, hackerNews.Calls);
+        Assert.Equal(1, redis.AcquireCalls);
+        Assert.Equal(1, redis.PublishCalls);
+        Assert.Equal(1, publisher.Calls);
+
+        var cached = Assert.IsType<StorySnapshot>(redis.StoredSnapshot);
+        Assert.Equal(now, cached.FetchedAt);
+        Assert.Equal(10, cached.Stories.Count);
+        Assert.Equal(Enumerable.Range(1, 10), cached.Stories.Select(s => s.Id));
+        Assert.Same(cached, publisher.PublishedSnapshot);
+
+        var next = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
+        Assert.Equal(DataOrigin.Cache, next.Origin);
+        Assert.Equal(10, next.Stories.Count);
+        Assert.Equal(11, hackerNews.Calls);
+        Assert.Equal(1, publisher.Calls);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -175,20 +215,33 @@ public sealed class DistributedCacheTests
         }
     }
 
-    private sealed class FakeHackerNews : IHackerNewsClient
+    private sealed class FakeHackerNews(bool succeed = false) : IHackerNewsClient
     {
-        public int Calls { get; private set; }
+        private int _calls;
+        public int Calls => Volatile.Read(ref _calls);
 
         public Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
         {
-            Calls++;
-            throw new InvalidOperationException("Synthetic upstream failure.");
+            Interlocked.Increment(ref _calls);
+            if (!succeed) throw new InvalidOperationException("Synthetic upstream failure.");
+            return Task.FromResult<IReadOnlyList<int>>(Enumerable.Range(1, 10).Reverse().ToArray());
         }
 
         public Task<HackerNewsItem?> GetStoryAsync(int id, CancellationToken cancellationToken)
         {
-            Calls++;
-            throw new InvalidOperationException("Synthetic upstream failure.");
+            Interlocked.Increment(ref _calls);
+            if (!succeed) throw new InvalidOperationException("Synthetic upstream failure.");
+            return Task.FromResult<HackerNewsItem?>(new HackerNewsItem
+            {
+                Id = id,
+                Title = $"Story {id}",
+                By = "tester",
+                Url = $"https://example.com/{id}",
+                Type = "story",
+                Time = 1700000000 + id,
+                Score = 100 - id,
+                CommentCount = id
+            });
         }
     }
 
@@ -207,9 +260,12 @@ public sealed class DistributedCacheTests
     {
         public int Calls { get; private set; }
 
+        public StorySnapshot? PublishedSnapshot { get; private set; }
+
         public Task PublishAsync(StorySnapshot snapshot, CancellationToken cancellationToken)
         {
             Calls++;
+            PublishedSnapshot = snapshot;
             return Task.CompletedTask;
         }
     }
