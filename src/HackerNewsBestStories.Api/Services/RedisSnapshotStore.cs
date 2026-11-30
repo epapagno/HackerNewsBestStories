@@ -6,7 +6,7 @@ namespace HackerNewsBestStories.Api.Services;
 
 public sealed record StorySnapshot(DateTimeOffset FetchedAt, IReadOnlyList<StoryResponse> Stories);
 
-public sealed class RedisSnapshotStore(IConnectionMultiplexer connection)
+public sealed class RedisSnapshotStore(IConnectionMultiplexer connection) : IRedisSnapshotStore
 {
     private const string SnapshotKey = "hackernews:{best}:snapshot";
     private const string LeaseKey = "hackernews:{best}:refresh";
