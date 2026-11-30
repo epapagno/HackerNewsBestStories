@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
+using StackExchange.Redis;
 
 namespace HackerNewsBestStories.Tests;
 
@@ -144,6 +145,34 @@ public sealed class DistributedCacheTests
         Assert.Equal(1, publisher.Calls);
     }
 
+    [Fact]
+    public async Task RedisUnavailable_ReturnsPostgresSnapshot()
+    {
+        // Arrange
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var snapshot = CreateSnapshot(now.AddHours(-2));
+        var redis = new FakeRedis(null, unavailable: true);
+        var postgres = new FakePostgres(snapshot);
+        var hackerNews = new FakeHackerNews();
+        var publisher = new FakePublisher();
+        var service = CreateService(now, redis, hackerNews, postgres, publisher);
+
+        // Act
+        var result = await service.GetBestStoriesResultAsync(5, CancellationToken.None);
+
+        // Assert
+        Assert.Equal(DataOrigin.Local, result.Origin);
+        Assert.False(result.IsStale);
+        Assert.Equal(snapshot.FetchedAt, result.FetchedAt);
+        Assert.Equal(5, result.Stories.Count);
+        Assert.Equal(snapshot.Stories.Take(5).Select(s => s.Id), result.Stories.Select(s => s.Id));
+        Assert.Equal(1, redis.ReadCalls);
+        Assert.Equal(1, postgres.Calls);
+        Assert.Equal(0, redis.RefreshCalls);
+        Assert.Equal(0, hackerNews.Calls);
+        Assert.Equal(0, publisher.Calls);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -168,7 +197,7 @@ public sealed class DistributedCacheTests
         public void StopApplication() { }
     }
 
-    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false) : IRedisSnapshotStore
+    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false, bool unavailable = false) : IRedisSnapshotStore
     {
         public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
@@ -180,6 +209,8 @@ public sealed class DistributedCacheTests
         public Task<StorySnapshot?> ReadAsync()
         {
             ReadCalls++;
+            if (unavailable)
+                throw new RedisConnectionException(ConnectionFailureType.UnableToConnect, "Synthetic Redis outage.");
             return Task.FromResult(StoredSnapshot);
         }
 
