@@ -37,18 +37,18 @@ builder.Services.AddHttpClient(HackerNewsClient.ClientName, (serviceProvider, cl
 builder.Services.AddSingleton<IConnectionMultiplexer>(_ =>
     ConnectionMultiplexer.Connect(builder.Configuration["Redis:ConnectionString"]
         ?? "localhost:6379,abortConnect=false"));
-builder.Services.AddSingleton<RedisSnapshotStore>();
+builder.Services.AddSingleton<IRedisSnapshotStore, RedisSnapshotStore>();
 var postgresConnection = builder.Configuration.GetConnectionString("Postgres");
 if (!string.IsNullOrWhiteSpace(postgresConnection))
 {
     builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnection));
-    builder.Services.AddSingleton<PostgresSnapshotStore>();
+    builder.Services.AddSingleton<IPostgresSnapshotStore, PostgresSnapshotStore>();
 }
 var busConnection = builder.Configuration.GetConnectionString("ServiceBus");
 if (!string.IsNullOrWhiteSpace(busConnection))
 {
     builder.Services.AddSingleton(_ => new ServiceBusClient(busConnection));
-    builder.Services.AddSingleton<SnapshotPublisher>();
+    builder.Services.AddSingleton<ISnapshotPublisher, SnapshotPublisher>();
 }
 
 builder.Services.AddSingleton<IHackerNewsClient, HackerNewsClient>();
