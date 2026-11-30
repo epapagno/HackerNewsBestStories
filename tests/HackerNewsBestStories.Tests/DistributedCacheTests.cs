@@ -293,6 +293,54 @@ public sealed class DistributedCacheTests
         Assert.Equal(0, postgres.Calls);
     }
 
+    [Fact]
+    public async Task FailedRefresh_RetriesOnlyAfterThreeHours()
+    {
+        // Arrange
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var clock = new FixedClock(now);
+        var old = CreateSnapshot(now.AddHours(-8));
+        var redis = new FakeRedis(old, allowRefresh: true, clock: clock);
+        var failingClient = new FakeHackerNews();
+        var recoveredClient = new FakeHackerNews(succeed: true);
+        var postgres = new FakePostgres();
+        var publisher = new FakePublisher();
+
+        // Separate replicas avoid depending on the previous replica's background task.
+        var first = CreateService(now, redis, failingClient, postgres, publisher);
+        var initial = await first.GetBestStoriesResultAsync(5, CancellationToken.None);
+        await redis.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(initial.IsStale);
+        Assert.Equal(TimeSpan.FromHours(3), redis.RetryDelay);
+        Assert.Equal(1, failingClient.Calls);
+        Assert.Same(old, redis.StoredSnapshot);
+
+        clock.Advance(TimeSpan.FromMinutes(179));
+        var before = CreateService(clock.GetUtcNow(), redis, recoveredClient, postgres, publisher);
+        var stale = await before.GetBestStoriesResultAsync(5, CancellationToken.None);
+        await redis.RetryBlocked.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.True(stale.IsStale);
+        Assert.Equal(old.FetchedAt, stale.FetchedAt);
+        Assert.Equal(0, recoveredClient.Calls);
+        Assert.Equal(1, redis.AcquireCalls);
+        Assert.Equal(0, publisher.Calls);
+
+        clock.Advance(TimeSpan.FromMinutes(1));
+        var after = CreateService(clock.GetUtcNow(), redis, recoveredClient, postgres, publisher);
+        await after.GetBestStoriesResultAsync(5, CancellationToken.None);
+        await redis.SecondRelease.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(2, redis.AcquireCalls);
+        Assert.Equal(11, recoveredClient.Calls);
+        Assert.Equal(1, redis.PublishCalls);
+        Assert.Equal(1, publisher.Calls);
+        Assert.Equal(clock.GetUtcNow(), redis.StoredSnapshot!.FetchedAt);
+        Assert.Null(redis.RetryDelay);
+        Assert.Equal(0, postgres.Calls);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -307,6 +355,7 @@ public sealed class DistributedCacheTests
     private sealed class FixedClock(DateTimeOffset now) : TimeProvider
     {
         public override DateTimeOffset GetUtcNow() => now;
+        public void Advance(TimeSpan duration) => now = now.Add(duration);
     }
 
     private sealed class TestLifetime : IHostApplicationLifetime
@@ -317,11 +366,15 @@ public sealed class DistributedCacheTests
         public void StopApplication() { }
     }
 
-    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false, bool unavailable = false) : IRedisSnapshotStore
+    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false, bool unavailable = false, TimeProvider? clock = null) : IRedisSnapshotStore
     {
         public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TimeSpan? RetryDelay { get; private set; }
+        private DateTimeOffset? _retryUntil;
+        private int _releaseCount;
+        public TaskCompletionSource RetryBlocked { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public TaskCompletionSource SecondRelease { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         private readonly object _leaseGate = new();
         private string? _leaseOwner;
         private int _rejectedAcquisitions;
@@ -358,7 +411,10 @@ public sealed class DistributedCacheTests
         public Task<bool> IsRetryDelayedAsync()
         {
             RefreshCalls++;
-            return Task.FromResult(!allowRefresh || RetryDelay.HasValue);
+            var delayed = !allowRefresh || (RetryDelay.HasValue &&
+                (clock is null || clock.GetUtcNow() < _retryUntil!.Value));
+            if (delayed && RetryDelay.HasValue) RetryBlocked.TrySetResult();
+            return Task.FromResult(delayed);
         }
 
         public Task<bool> PublishAsync(string token, StorySnapshot value)
@@ -366,6 +422,8 @@ public sealed class DistributedCacheTests
             RefreshCalls++;
             PublishCalls++;
             StoredSnapshot = value;
+            RetryDelay = null;
+            _retryUntil = null;
             return Task.FromResult(true);
         }
 
@@ -373,6 +431,7 @@ public sealed class DistributedCacheTests
         {
             RefreshCalls++;
             RetryDelay = duration;
+            _retryUntil = clock?.GetUtcNow().Add(duration);
             return Task.CompletedTask;
         }
 
@@ -383,6 +442,7 @@ public sealed class DistributedCacheTests
             {
                 if (_leaseOwner == token) _leaseOwner = null;
             }
+            if (Interlocked.Increment(ref _releaseCount) == 2) SecondRelease.TrySetResult();
             Released.TrySetResult();
             return Task.CompletedTask;
         }
