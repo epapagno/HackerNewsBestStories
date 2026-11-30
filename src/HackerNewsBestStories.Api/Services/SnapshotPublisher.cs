@@ -3,7 +3,7 @@ using Azure.Messaging.ServiceBus;
 
 namespace HackerNewsBestStories.Api.Services;
 
-public sealed class SnapshotPublisher(ServiceBusClient client, ILogger<SnapshotPublisher> logger) : IAsyncDisposable
+public sealed class SnapshotPublisher(ServiceBusClient client, ILogger<SnapshotPublisher> logger) : ISnapshotPublisher, IAsyncDisposable
 {
     private readonly ServiceBusSender _sender = client.CreateSender("story-snapshots");
 
