@@ -12,9 +12,9 @@ public sealed class BestStoriesService : IBestStoriesService
     private readonly ILogger<BestStoriesService> _logger;
     private readonly TimeProvider _timeProvider;
     private readonly CancellationToken _stoppingToken;
-    private readonly RedisSnapshotStore? _redis;
-    private readonly SnapshotPublisher? _publisher;
-    private readonly PostgresSnapshotStore? _postgres;
+    private readonly IRedisSnapshotStore? _redis;
+    private readonly ISnapshotPublisher? _publisher;
+    private readonly IPostgresSnapshotStore? _postgres;
     private readonly object _gate = new();
     private Snapshot? _snapshot;
     private Task<RefreshResult>? _refreshTask;
@@ -29,9 +29,9 @@ public sealed class BestStoriesService : IBestStoriesService
         ILogger<BestStoriesService> logger,
         TimeProvider timeProvider,
         IHostApplicationLifetime applicationLifetime,
-        RedisSnapshotStore? redis = null,
-        SnapshotPublisher? publisher = null,
-        PostgresSnapshotStore? postgres = null)
+        IRedisSnapshotStore? redis = null,
+        ISnapshotPublisher? publisher = null,
+        IPostgresSnapshotStore? postgres = null)
     {
         _hackerNewsClient = hackerNewsClient;
         _options = options.Value;
