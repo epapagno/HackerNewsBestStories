@@ -212,6 +212,59 @@ public sealed class DistributedCacheTests
         Assert.Equal(redisUnavailable ? (TimeSpan?)null : TimeSpan.FromSeconds(15), redis.RetryDelay);
     }
 
+    [Fact]
+    public async Task MultipleReplicas_OnlyOneRefreshesSharedRanking()
+    {
+        // Arrange: independent services share the same simulated Redis.
+        var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
+        var old = CreateSnapshot(now.AddHours(-8));
+        var redis = new FakeRedis(old, allowRefresh: true);
+        var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var hackerNews = new FakeHackerNews(succeed: true, resume: resume.Task);
+        var postgres = new FakePostgres();
+        var publisher = new FakePublisher();
+        var replicas = Enumerable.Range(1, 3)
+            .Select(_ => CreateService(now, redis, hackerNews, postgres, publisher))
+            .ToArray();
+
+        // Act: keep the winning refresh pending until all replicas have tried the lease.
+        try
+        {
+            var results = await Task.WhenAll(replicas.Select(service =>
+                service.GetBestStoriesResultAsync(5, CancellationToken.None)))
+                .WaitAsync(TimeSpan.FromSeconds(5));
+
+            await redis.TwoRejectedAcquisitions.Task.WaitAsync(TimeSpan.FromSeconds(5));
+            await hackerNews.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+            Assert.All(results, result =>
+            {
+                Assert.Equal(DataOrigin.Cache, result.Origin);
+                Assert.True(result.IsStale);
+                Assert.Equal(old.FetchedAt, result.FetchedAt);
+                Assert.Equal(old.Stories.Take(5).Select(s => s.Id), result.Stories.Select(s => s.Id));
+            });
+            Assert.Equal(3, redis.AcquireCalls);
+            Assert.Equal(1, hackerNews.Calls);
+            Assert.Equal(0, publisher.Calls);
+        }
+        finally
+        {
+            resume.TrySetResult();
+        }
+
+        await redis.Released.Task.WaitAsync(TimeSpan.FromSeconds(5));
+
+        Assert.Equal(11, hackerNews.Calls);
+        Assert.Equal(1, redis.PublishCalls);
+        Assert.Equal(1, publisher.Calls);
+        Assert.Equal(0, postgres.Calls);
+        var cached = Assert.IsType<StorySnapshot>(redis.StoredSnapshot);
+        Assert.Equal(now, cached.FetchedAt);
+        Assert.Equal(10, cached.Stories.Count);
+        Assert.Same(cached, publisher.PublishedSnapshot);
+    }
+
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
         new(fetchedAt, Enumerable.Range(1, 10)
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
@@ -241,6 +294,10 @@ public sealed class DistributedCacheTests
         public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TimeSpan? RetryDelay { get; private set; }
+        private readonly object _leaseGate = new();
+        private string? _leaseOwner;
+        private int _rejectedAcquisitions;
+        public TaskCompletionSource TwoRejectedAcquisitions { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public int AcquireCalls { get; private set; }
         public int PublishCalls { get; private set; }
         public int ReadCalls { get; private set; }
@@ -256,9 +313,18 @@ public sealed class DistributedCacheTests
 
         public Task<bool> TryAcquireAsync(string token, TimeSpan duration)
         {
-            RefreshCalls++;
-            AcquireCalls++;
-            return Task.FromResult(allowRefresh);
+            lock (_leaseGate)
+            {
+                RefreshCalls++;
+                AcquireCalls++;
+                if (!allowRefresh || _leaseOwner is not null)
+                {
+                    if (++_rejectedAcquisitions == 2) TwoRejectedAcquisitions.TrySetResult();
+                    return Task.FromResult(false);
+                }
+                _leaseOwner = token;
+                return Task.FromResult(true);
+            }
         }
 
         public Task<bool> IsRetryDelayedAsync()
@@ -285,21 +351,29 @@ public sealed class DistributedCacheTests
         public Task ReleaseAsync(string token)
         {
             RefreshCalls++;
+            lock (_leaseGate)
+            {
+                if (_leaseOwner == token) _leaseOwner = null;
+            }
             Released.TrySetResult();
             return Task.CompletedTask;
         }
     }
 
-    private sealed class FakeHackerNews(bool succeed = false) : IHackerNewsClient
+    private sealed class FakeHackerNews(bool succeed = false, Task? resume = null) : IHackerNewsClient
     {
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
 
-        public Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public async Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
         {
             Interlocked.Increment(ref _calls);
+            Started.TrySetResult();
+            if (resume is not null) await resume.WaitAsync(cancellationToken);
             if (!succeed) throw new InvalidOperationException("Synthetic upstream failure.");
-            return Task.FromResult<IReadOnlyList<int>>(Enumerable.Range(1, 10).Reverse().ToArray());
+            return Enumerable.Range(1, 10).Reverse().ToArray();
         }
 
         public Task<HackerNewsItem?> GetStoryAsync(int id, CancellationToken cancellationToken)
