@@ -130,6 +130,9 @@ public sealed class DistributedCacheTests
 
         var cached = Assert.IsType<StorySnapshot>(redis.StoredSnapshot);
         Assert.Equal(now, cached.FetchedAt);
+        // Ten synthetic stories keep this test small. In production, the full available
+        // ranking may contain 350 stories, for example, up to MaxRequestedStories (500),
+        // regardless of the number requested by the caller.
         Assert.Equal(10, cached.Stories.Count);
         Assert.Equal(Enumerable.Range(1, 10), cached.Stories.Select(s => s.Id));
         Assert.Same(cached, publisher.PublishedSnapshot);
