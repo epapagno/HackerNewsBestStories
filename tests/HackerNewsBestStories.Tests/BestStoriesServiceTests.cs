@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
+using Moq;
 
 namespace HackerNewsBestStories.Tests;
 
@@ -13,7 +14,7 @@ public sealed class BestStoriesServiceTests
     [Fact]
     public async Task GetBestStoriesAsync_OrdersByScoreAndTakesRequestedCount()
     {
-        var client = new FakeHackerNewsClient(
+        var client = CreateClient(
             new[] { 1, 2, 3 },
             new Dictionary<int, HackerNewsItem>
             {
@@ -22,7 +23,7 @@ public sealed class BestStoriesServiceTests
                 [3] = Story(3, "middle", 50)
             });
 
-        var service = CreateService(client);
+        var service = CreateService(client.Object);
 
         var result = await service.GetBestStoriesAsync(2, CancellationToken.None);
 
@@ -34,7 +35,7 @@ public sealed class BestStoriesServiceTests
     [Fact]
     public async Task GetBestStoriesAsync_ReusesRankedCacheForDifferentCounts()
     {
-        var client = new FakeHackerNewsClient(
+        var client = CreateClient(
             new[] { 1, 2, 3 },
             new Dictionary<int, HackerNewsItem>
             {
@@ -43,19 +44,19 @@ public sealed class BestStoriesServiceTests
                 [3] = Story(3, "three", 10)
             });
 
-        var service = CreateService(client);
+        var service = CreateService(client.Object);
 
         await service.GetBestStoriesAsync(1, CancellationToken.None);
         await service.GetBestStoriesAsync(3, CancellationToken.None);
 
-        Assert.Equal(1, client.BestStoryRequestCount);
-        Assert.Equal(3, client.StoryRequestCount);
+        client.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
+        client.Verify(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     [Fact]
     public async Task GetBestStoriesAsync_OnlyPerformsOneRefreshForConcurrentRequests()
     {
-        var client = new FakeHackerNewsClient(
+        var client = CreateClient(
             new[] { 1, 2, 3 },
             new Dictionary<int, HackerNewsItem>
             {
@@ -65,15 +66,15 @@ public sealed class BestStoriesServiceTests
             },
             delayMilliseconds: 25);
 
-        var service = CreateService(client);
+        var service = CreateService(client.Object);
 
         var requests = Enumerable.Range(0, 500)
             .Select(_ => service.GetBestStoriesAsync(2, CancellationToken.None));
 
         await Task.WhenAll(requests);
 
-        Assert.Equal(1, client.BestStoryRequestCount);
-        Assert.Equal(3, client.StoryRequestCount);
+        client.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
+        client.Verify(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Exactly(3));
     }
 
     [Fact]
@@ -83,7 +84,7 @@ public sealed class BestStoriesServiceTests
         var started = Signal();
         var release = Signal();
         var client = new ControlledClient();
-        var service = CreateService(client, clock);
+        var service = CreateService(client.Object, clock);
         await service.GetBestStoriesAsync(1, CancellationToken.None);
 
         clock.Advance(60);
@@ -100,7 +101,7 @@ public sealed class BestStoriesServiceTests
         var stale = await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.All(stale, stories => Assert.Equal(100, Assert.Single(stories).Score));
-        Assert.Equal(2, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
         Assert.False(release.Task.IsCompleted);
 
         // At the hard expiry, a caller must wait for the existing refresh.
@@ -110,8 +111,8 @@ public sealed class BestStoriesServiceTests
         release.SetResult();
         var fresh = await waiting.WaitAsync(TimeSpan.FromSeconds(5));
         Assert.Equal(200, Assert.Single(fresh).Score);
-        Assert.Equal(2, client.IdRequests);
-        Assert.Equal(2, client.StoryRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
+        client.Mock.Verify(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -122,24 +123,24 @@ public sealed class BestStoriesServiceTests
         {
             GetIds = _ => throw new HttpRequestException("upstream unavailable")
         };
-        var service = CreateService(client, clock);
+        var service = CreateService(client.Object, clock);
 
         var requests = Enumerable.Range(0, 500).Select(_ =>
             Assert.ThrowsAsync<HttpRequestException>(() =>
                 service.GetBestStoriesAsync(1, CancellationToken.None)));
         await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
-        Assert.Equal(1, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
 
         client.GetIds = _ => Task.FromResult<IReadOnlyList<int>>(new[] { 1 });
         clock.Advance(14);
         await Assert.ThrowsAsync<HttpRequestException>(() =>
             service.GetBestStoriesAsync(1, CancellationToken.None));
-        Assert.Equal(1, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
 
         clock.Advance(1);
         var recovered = await service.GetBestStoriesAsync(1, CancellationToken.None);
         Assert.Equal(100, Assert.Single(recovered).Score);
-        Assert.Equal(2, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -149,7 +150,7 @@ public sealed class BestStoriesServiceTests
         var started = Signal();
         var release = Signal();
         var client = new ControlledClient();
-        var service = CreateService(client, clock);
+        var service = CreateService(client.Object, clock);
         await service.GetBestStoriesAsync(1, CancellationToken.None);
 
         client.GetIds = async token =>
@@ -170,7 +171,7 @@ public sealed class BestStoriesServiceTests
         await Assert.ThrowsAsync<HttpRequestException>(() => expired);
         await Assert.ThrowsAsync<HttpRequestException>(() =>
             service.GetBestStoriesAsync(1, CancellationToken.None));
-        Assert.Equal(2, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     [Fact]
@@ -187,7 +188,7 @@ public sealed class BestStoriesServiceTests
                 return new[] { 1 };
             }
         };
-        var service = CreateService(client);
+        var service = CreateService(client.Object);
         using var cancellation = new CancellationTokenSource();
         var first = service.GetBestStoriesAsync(1, cancellation.Token);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
@@ -198,7 +199,7 @@ public sealed class BestStoriesServiceTests
 
         release.SetResult();
         Assert.Single(await second.WaitAsync(TimeSpan.FromSeconds(5)));
-        Assert.Equal(1, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
     }
 
     [Fact]
@@ -206,7 +207,8 @@ public sealed class BestStoriesServiceTests
     {
         var started = Signal();
         var cancelled = Signal();
-        var lifetime = new TestLifetime();
+        using var stopping = new CancellationTokenSource();
+        var lifetime = CreateLifetime(stopping.Token);
         var client = new ControlledClient
         {
             GetIds = async token =>
@@ -223,10 +225,10 @@ public sealed class BestStoriesServiceTests
                 }
             }
         };
-        var service = CreateService(client, lifetime: lifetime);
+        var service = CreateService(client.Object, lifetime: lifetime);
         var request = service.GetBestStoriesAsync(1, CancellationToken.None);
         await started.Task.WaitAsync(TimeSpan.FromSeconds(5));
-        lifetime.StopApplication();
+        stopping.Cancel();
         await cancelled.Task.WaitAsync(TimeSpan.FromSeconds(5));
         await Assert.ThrowsAsync<HttpRequestException>(() => request);
     }
@@ -260,13 +262,13 @@ public sealed class BestStoriesServiceTests
                 }
             }
         };
-        var service = CreateService(client);
+        var service = CreateService(client.Object);
         var request = service.GetBestStoriesAsync(50, CancellationToken.None);
         await saturated.Task.WaitAsync(TimeSpan.FromSeconds(5));
         release.SetResult();
         Assert.Equal(50, (await request.WaitAsync(TimeSpan.FromSeconds(5))).Count);
         Assert.Equal(4, peak);
-        Assert.Equal(50, client.StoryRequests);
+        client.Mock.Verify(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()), Times.Exactly(50));
     }
 
     [Fact]
@@ -276,8 +278,8 @@ public sealed class BestStoriesServiceTests
         var failureLogged = Signal();
         var client = new ControlledClient();
         var options = Options.Create(new HackerNewsOptions { CacheSeconds = 60 });
-        var service = new BestStoriesService(client, options,
-            new FailureLogger(failureLogged), clock, new TestLifetime());
+        var service = new BestStoriesService(client.Object, options,
+            new FailureLogger(failureLogged), clock, CreateLifetime());
         await service.GetBestStoriesAsync(1, CancellationToken.None);
         client.GetIds = _ => throw new HttpRequestException("upstream unavailable");
         clock.Advance(60);
@@ -288,7 +290,7 @@ public sealed class BestStoriesServiceTests
             .Select(_ => service.GetBestStoriesAsync(1, CancellationToken.None));
         var results = await Task.WhenAll(requests).WaitAsync(TimeSpan.FromSeconds(5));
         Assert.All(results, stories => Assert.Equal(100, Assert.Single(stories).Score));
-        Assert.Equal(2, client.IdRequests);
+        client.Mock.Verify(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
     }
 
     private sealed class FailureLogger(TaskCompletionSource logged)
@@ -313,40 +315,34 @@ public sealed class BestStoriesServiceTests
         public void Advance(int seconds) => Interlocked.Add(ref _ticks, TimeSpan.FromSeconds(seconds).Ticks);
     }
 
-    private sealed class TestLifetime : IHostApplicationLifetime
+    private static IHostApplicationLifetime CreateLifetime(CancellationToken stopping = default)
     {
-        private readonly CancellationTokenSource _stopping = new();
-        public CancellationToken ApplicationStarted => CancellationToken.None;
-        public CancellationToken ApplicationStopping => _stopping.Token;
-        public CancellationToken ApplicationStopped => CancellationToken.None;
-        public void StopApplication() => _stopping.Cancel();
+        var mock = new Mock<IHostApplicationLifetime>();
+        mock.SetupGet(x => x.ApplicationStopping).Returns(stopping);
+        return mock.Object;
     }
 
-    private sealed class ControlledClient : IHackerNewsClient
+    private sealed class ControlledClient
     {
-        private int _idRequests;
-        private int _storyRequests;
-        public int IdRequests => Volatile.Read(ref _idRequests);
-        public int StoryRequests => Volatile.Read(ref _storyRequests);
+        public Mock<IHackerNewsClient> Mock { get; } = new(MockBehavior.Strict);
+        public IHackerNewsClient Object => Mock.Object;
+
+        public ControlledClient()
+        {
+            Mock.Setup(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()))
+                .Returns((CancellationToken token) => GetIds(token));
+            Mock.Setup(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+                .Returns((int id, CancellationToken token) => GetStory is null
+                    ? Task.FromResult<HackerNewsItem?>(Story(id, "story", Score))
+                    : GetStory(id, token));
+        }
+
         public int Score { get; set; } = 100;
         public Func<CancellationToken, Task<IReadOnlyList<int>>> GetIds { get; set; }
             = _ => Task.FromResult<IReadOnlyList<int>>(new[] { 1 });
 
         public Func<int, CancellationToken, Task<HackerNewsItem?>>? GetStory { get; set; }
 
-        public Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref _idRequests);
-            return GetIds(cancellationToken);
-        }
-
-        public Task<HackerNewsItem?> GetStoryAsync(int id, CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref _storyRequests);
-            return GetStory is null
-                ? Task.FromResult<HackerNewsItem?>(Story(id, "story", Score))
-                : GetStory(id, cancellationToken);
-        }
     }
 
     private static BestStoriesService CreateService(
@@ -383,48 +379,24 @@ public sealed class BestStoriesServiceTests
         };
     }
 
-    private sealed class FakeHackerNewsClient : IHackerNewsClient
+    private static Mock<IHackerNewsClient> CreateClient(
+        IReadOnlyList<int> ids,
+        IReadOnlyDictionary<int, HackerNewsItem> stories,
+        int delayMilliseconds = 0)
     {
-        private readonly IReadOnlyList<int> _ids;
-        private readonly IReadOnlyDictionary<int, HackerNewsItem> _stories;
-        private readonly int _delayMilliseconds;
-        private int _bestStoryRequestCount;
-        private int _storyRequestCount;
-
-        public FakeHackerNewsClient(
-            IReadOnlyList<int> ids,
-            IReadOnlyDictionary<int, HackerNewsItem> stories,
-            int delayMilliseconds = 0)
-        {
-            _ids = ids;
-            _stories = stories;
-            _delayMilliseconds = delayMilliseconds;
-        }
-
-        public int BestStoryRequestCount => _bestStoryRequestCount;
-        public int StoryRequestCount => _storyRequestCount;
-
-        public async Task<IReadOnlyList<int>> GetBestStoryIdsAsync(CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref _bestStoryRequestCount);
-            await Delay(cancellationToken);
-            return _ids;
-        }
-
-        public async Task<HackerNewsItem?> GetStoryAsync(int id, CancellationToken cancellationToken)
-        {
-            Interlocked.Increment(ref _storyRequestCount);
-            await Delay(cancellationToken);
-
-            _stories.TryGetValue(id, out var story);
-            return story;
-        }
-
-        private Task Delay(CancellationToken cancellationToken)
-        {
-            return _delayMilliseconds > 0
-                ? Task.Delay(_delayMilliseconds, cancellationToken)
-                : Task.CompletedTask;
-        }
+        var mock = new Mock<IHackerNewsClient>(MockBehavior.Strict);
+        mock.Setup(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>()))
+            .Returns(async (CancellationToken token) =>
+            {
+                if (delayMilliseconds > 0) await Task.Delay(delayMilliseconds, token);
+                return ids;
+            });
+        mock.Setup(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .Returns(async (int id, CancellationToken token) =>
+            {
+                if (delayMilliseconds > 0) await Task.Delay(delayMilliseconds, token);
+                return stories.TryGetValue(id, out var story) ? story : null;
+            });
+        return mock;
     }
 }
