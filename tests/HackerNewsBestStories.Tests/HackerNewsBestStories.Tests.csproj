@@ -24,5 +24,6 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\..\src\HackerNewsBestStories.Api\HackerNewsBestStories.Api.csproj" />
+    <ProjectReference Include="..\..\src\HackerNewsBestStories.Worker\HackerNewsBestStories.Worker.csproj" />
   </ItemGroup>
 </Project>
