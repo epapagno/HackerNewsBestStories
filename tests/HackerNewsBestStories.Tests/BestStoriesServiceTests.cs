@@ -361,7 +361,7 @@ public sealed class BestStoriesServiceTests
             options,
             NullLogger<BestStoriesService>.Instance,
             timeProvider ?? TimeProvider.System,
-            lifetime ?? new TestLifetime());
+            lifetime ?? CreateLifetime());
     }
 
     private static HackerNewsItem Story(int id, string title, int score)
