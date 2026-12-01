@@ -5,6 +5,7 @@ using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Extensions.Options;
 using Xunit;
+using Moq;
 using HackerNewsBestStories.Api.Controllers;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
@@ -27,14 +28,14 @@ public sealed class DistributedCacheTests
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
                 "tester", fetchedAt, 100 - id, id, id))
             .ToArray();
-        var redis = new FakeRedis(new StorySnapshot(fetchedAt, stories));
-        var hackerNews = new FakeHackerNews();
-        var postgres = new FakePostgres();
-        var publisher = new FakePublisher();
-        var service = new BestStoriesService(hackerNews,
+        var redis = new RedisMockState(new StorySnapshot(fetchedAt, stories));
+        var hackerNews = new HackerNewsMockState();
+        var postgres = new PostgresMockState();
+        var publisher = new PublisherMockState();
+        var service = new BestStoriesService(hackerNews.Mock.Object,
             Options.Create(new HackerNewsOptions { CacheSeconds = 21600 }),
             NullLogger<BestStoriesService>.Instance, new FixedClock(now),
-            new TestLifetime(), redis, publisher, postgres);
+            CreateLifetime(), redis.Mock.Object, publisher.Mock.Object, postgres.Mock.Object);
 
         // Act
         var result = await service.GetBestStoriesResultAsync(requestedCount, CancellationToken.None);
@@ -48,8 +49,8 @@ public sealed class DistributedCacheTests
         Assert.Equal(1, redis.ReadCalls);
         Assert.Equal(0, redis.RefreshCalls);
         Assert.Equal(0, hackerNews.Calls);
-        Assert.Equal(0, postgres.Calls);
-        Assert.Equal(0, publisher.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     [Theory]
@@ -59,10 +60,10 @@ public sealed class DistributedCacheTests
     {
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var snapshot = CreateSnapshot(now.AddHours(-ageHours));
-        var redis = new FakeRedis(snapshot, allowRefresh: true);
-        var hackerNews = new FakeHackerNews();
-        var postgres = new FakePostgres();
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(snapshot, allowRefresh: true);
+        var hackerNews = new HackerNewsMockState();
+        var postgres = new PostgresMockState();
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
 
         var result = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
@@ -74,8 +75,8 @@ public sealed class DistributedCacheTests
         Assert.Equal(snapshot.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
         Assert.Equal(1, redis.AcquireCalls);
         Assert.Equal(1, hackerNews.Calls);
-        Assert.Equal(0, postgres.Calls);
-        Assert.Equal(0, publisher.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     [Theory]
@@ -85,10 +86,10 @@ public sealed class DistributedCacheTests
     {
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var snapshot = CreateSnapshot(now.AddHours(-ageHours));
-        var redis = new FakeRedis(null, allowRefresh: true);
-        var hackerNews = new FakeHackerNews();
-        var postgres = new FakePostgres(snapshot);
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(null, allowRefresh: true);
+        var hackerNews = new HackerNewsMockState();
+        var postgres = new PostgresMockState(snapshot);
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
 
         var result = await service.GetBestStoriesResultAsync(10, CancellationToken.None);
@@ -98,11 +99,11 @@ public sealed class DistributedCacheTests
         Assert.Equal(stale, result.IsStale);
         Assert.Equal(snapshot.FetchedAt, result.FetchedAt);
         Assert.Equal(snapshot.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
-        Assert.Equal(2, postgres.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
         Assert.Same(snapshot, redis.StoredSnapshot);
         Assert.Equal(1, redis.PublishCalls);
         Assert.Equal(stale ? 1 : 0, hackerNews.Calls);
-        Assert.Equal(0, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     [Fact]
@@ -110,10 +111,10 @@ public sealed class DistributedCacheTests
     {
         // Arrange
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
-        var redis = new FakeRedis(null, allowRefresh: true);
-        var postgres = new FakePostgres();
-        var hackerNews = new FakeHackerNews(succeed: true);
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(null, allowRefresh: true);
+        var postgres = new PostgresMockState();
+        var hackerNews = new HackerNewsMockState(succeed: true);
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
 
         // Act
@@ -126,11 +127,11 @@ public sealed class DistributedCacheTests
         Assert.Equal(now, result.FetchedAt);
         Assert.Equal(5, result.Stories.Count);
         Assert.Equal(Enumerable.Range(1, 5), result.Stories.Select(s => s.Id));
-        Assert.Equal(2, postgres.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(2));
         Assert.Equal(11, hackerNews.Calls);
         Assert.Equal(1, redis.AcquireCalls);
         Assert.Equal(1, redis.PublishCalls);
-        Assert.Equal(1, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(1));
 
         var cached = Assert.IsType<StorySnapshot>(redis.StoredSnapshot);
         Assert.Equal(now, cached.FetchedAt);
@@ -145,7 +146,7 @@ public sealed class DistributedCacheTests
         Assert.Equal(DataOrigin.Cache, next.Origin);
         Assert.Equal(10, next.Stories.Count);
         Assert.Equal(11, hackerNews.Calls);
-        Assert.Equal(1, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(1));
     }
 
     [Fact]
@@ -154,10 +155,10 @@ public sealed class DistributedCacheTests
         // Arrange
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var snapshot = CreateSnapshot(now.AddHours(-2));
-        var redis = new FakeRedis(null, unavailable: true);
-        var postgres = new FakePostgres(snapshot);
-        var hackerNews = new FakeHackerNews();
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(null, unavailable: true);
+        var postgres = new PostgresMockState(snapshot);
+        var hackerNews = new HackerNewsMockState();
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
 
         // Act
@@ -170,10 +171,10 @@ public sealed class DistributedCacheTests
         Assert.Equal(5, result.Stories.Count);
         Assert.Equal(snapshot.Stories.Take(5).Select(s => s.Id), result.Stories.Select(s => s.Id));
         Assert.Equal(1, redis.ReadCalls);
-        Assert.Equal(1, postgres.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
         Assert.Equal(0, redis.RefreshCalls);
         Assert.Equal(0, hackerNews.Calls);
-        Assert.Equal(0, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     [Theory]
@@ -183,10 +184,10 @@ public sealed class DistributedCacheTests
     {
         // Arrange
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
-        var redis = new FakeRedis(null, allowRefresh: true, unavailable: redisUnavailable);
-        var postgres = new FakePostgres();
-        var hackerNews = new FakeHackerNews();
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(null, allowRefresh: true, unavailable: redisUnavailable);
+        var postgres = new PostgresMockState();
+        var hackerNews = new HackerNewsMockState();
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
         var controller = new StoriesController(service, Options.Create(new HackerNewsOptions()))
         {
@@ -203,11 +204,11 @@ public sealed class DistributedCacheTests
         var problem = Assert.IsType<ProblemDetails>(error.Value);
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, problem.Status);
         Assert.Null(response.Value);
-        Assert.Equal(redisUnavailable ? 1 : 2, postgres.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(redisUnavailable ? 1 : 2));
         Assert.Equal(1, hackerNews.Calls);
         Assert.Null(redis.StoredSnapshot);
         Assert.Equal(0, redis.PublishCalls);
-        Assert.Equal(0, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
         Assert.Equal(redisUnavailable ? 0 : 1, redis.AcquireCalls);
         Assert.Equal(redisUnavailable ? (TimeSpan?)null : TimeSpan.FromSeconds(15), redis.RetryDelay);
     }
@@ -218,11 +219,11 @@ public sealed class DistributedCacheTests
         // Arrange: independent services share the same simulated Redis.
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var old = CreateSnapshot(now.AddHours(-8));
-        var redis = new FakeRedis(old, allowRefresh: true);
+        var redis = new RedisMockState(old, allowRefresh: true);
         var resume = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        var hackerNews = new FakeHackerNews(succeed: true, resume: resume.Task);
-        var postgres = new FakePostgres();
-        var publisher = new FakePublisher();
+        var hackerNews = new HackerNewsMockState(succeed: true, resume: resume.Task);
+        var postgres = new PostgresMockState();
+        var publisher = new PublisherMockState();
         var replicas = Enumerable.Range(1, 3)
             .Select(_ => CreateService(now, redis, hackerNews, postgres, publisher))
             .ToArray();
@@ -246,7 +247,7 @@ public sealed class DistributedCacheTests
             });
             Assert.Equal(3, redis.AcquireCalls);
             Assert.Equal(1, hackerNews.Calls);
-            Assert.Equal(0, publisher.Calls);
+            publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
         }
         finally
         {
@@ -257,8 +258,8 @@ public sealed class DistributedCacheTests
 
         Assert.Equal(11, hackerNews.Calls);
         Assert.Equal(1, redis.PublishCalls);
-        Assert.Equal(1, publisher.Calls);
-        Assert.Equal(0, postgres.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(1));
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
         var cached = Assert.IsType<StorySnapshot>(redis.StoredSnapshot);
         Assert.Equal(now, cached.FetchedAt);
         Assert.Equal(10, cached.Stories.Count);
@@ -271,10 +272,10 @@ public sealed class DistributedCacheTests
         // Arrange
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var old = CreateSnapshot(now.AddHours(-8));
-        var redis = new FakeRedis(old, allowRefresh: true);
-        var hackerNews = new FakeHackerNews(succeed: true, failingStoryId: 10);
-        var postgres = new FakePostgres();
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(old, allowRefresh: true);
+        var hackerNews = new HackerNewsMockState(succeed: true, failingStoryId: 10);
+        var postgres = new PostgresMockState();
+        var publisher = new PublisherMockState();
         var service = CreateService(now, redis, hackerNews, postgres, publisher);
 
         // Act
@@ -289,8 +290,8 @@ public sealed class DistributedCacheTests
         Assert.Equal(11, hackerNews.Calls);
         Assert.Same(old, redis.StoredSnapshot);
         Assert.Equal(0, redis.PublishCalls);
-        Assert.Equal(0, publisher.Calls);
-        Assert.Equal(0, postgres.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     [Fact]
@@ -300,11 +301,11 @@ public sealed class DistributedCacheTests
         var now = new DateTimeOffset(2026, 1, 1, 12, 0, 0, TimeSpan.Zero);
         var clock = new FixedClock(now);
         var old = CreateSnapshot(now.AddHours(-8));
-        var redis = new FakeRedis(old, allowRefresh: true, clock: clock);
-        var failingClient = new FakeHackerNews();
-        var recoveredClient = new FakeHackerNews(succeed: true);
-        var postgres = new FakePostgres();
-        var publisher = new FakePublisher();
+        var redis = new RedisMockState(old, allowRefresh: true, clock: clock);
+        var failingClient = new HackerNewsMockState();
+        var recoveredClient = new HackerNewsMockState(succeed: true);
+        var postgres = new PostgresMockState();
+        var publisher = new PublisherMockState();
 
         // Separate replicas avoid depending on the previous replica's background task.
         var first = CreateService(now, redis, failingClient, postgres, publisher);
@@ -325,7 +326,7 @@ public sealed class DistributedCacheTests
         Assert.Equal(old.FetchedAt, stale.FetchedAt);
         Assert.Equal(0, recoveredClient.Calls);
         Assert.Equal(1, redis.AcquireCalls);
-        Assert.Equal(0, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
 
         clock.Advance(TimeSpan.FromMinutes(1));
         var after = CreateService(clock.GetUtcNow(), redis, recoveredClient, postgres, publisher);
@@ -335,10 +336,10 @@ public sealed class DistributedCacheTests
         Assert.Equal(2, redis.AcquireCalls);
         Assert.Equal(11, recoveredClient.Calls);
         Assert.Equal(1, redis.PublishCalls);
-        Assert.Equal(1, publisher.Calls);
+        publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(1));
         Assert.Equal(clock.GetUtcNow(), redis.StoredSnapshot!.FetchedAt);
         Assert.Null(redis.RetryDelay);
-        Assert.Equal(0, postgres.Calls);
+        postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
     private static StorySnapshot CreateSnapshot(DateTimeOffset fetchedAt) =>
@@ -346,9 +347,9 @@ public sealed class DistributedCacheTests
             .Select(id => new StoryResponse($"Story {id}", $"https://example.com/{id}",
                 "tester", fetchedAt, 100 - id, id, id)).ToArray());
 
-    private static BestStoriesService CreateService(DateTimeOffset now, FakeRedis redis,
-        FakeHackerNews hackerNews, FakePostgres postgres, FakePublisher publisher) =>
-        new(hackerNews, Options.Create(new HackerNewsOptions { CacheSeconds = 21600 }),
+    private static BestStoriesService CreateService(DateTimeOffset now, RedisMockState redis,
+        HackerNewsMockState hackerNews, PostgresMockState postgres, PublisherMockState publisher) =>
+        new(hackerNews.Mock.Object, Options.Create(new HackerNewsOptions { CacheSeconds = 21600 }),
             NullLogger<BestStoriesService>.Instance, new FixedClock(now),
             new TestLifetime(), redis, publisher, postgres);
 
@@ -358,17 +359,35 @@ public sealed class DistributedCacheTests
         public void Advance(TimeSpan duration) => now = now.Add(duration);
     }
 
-    private sealed class TestLifetime : IHostApplicationLifetime
+    private static IHostApplicationLifetime CreateLifetime()
     {
-        public CancellationToken ApplicationStarted => CancellationToken.None;
-        public CancellationToken ApplicationStopping => CancellationToken.None;
-        public CancellationToken ApplicationStopped => CancellationToken.None;
-        public void StopApplication() { }
+        var mock = new Mock<IHostApplicationLifetime>();
+        mock.SetupGet(x => x.ApplicationStopping).Returns(CancellationToken.None);
+        return mock.Object;
     }
 
-    private sealed class FakeRedis(StorySnapshot? snapshot, bool allowRefresh = false, bool unavailable = false, TimeProvider? clock = null) : IRedisSnapshotStore
+    private sealed class RedisMockState
     {
-        public StorySnapshot? StoredSnapshot { get; private set; } = snapshot;
+        private readonly bool allowRefresh;
+        private readonly bool unavailable;
+        private readonly TimeProvider? clock;
+        public Mock<IRedisSnapshotStore> Mock { get; } = new(MockBehavior.Strict);
+
+        public RedisMockState(StorySnapshot? snapshot, bool allowRefresh = false, bool unavailable = false, TimeProvider? clock = null)
+        {
+            StoredSnapshot = snapshot;
+            this.allowRefresh = allowRefresh;
+            this.unavailable = unavailable;
+            this.clock = clock;
+            Mock.Setup(x => x.ReadAsync()).Returns(ReadAsync);
+            Mock.Setup(x => x.TryAcquireAsync(It.IsAny<string>(), It.IsAny<TimeSpan>())).Returns((string token, TimeSpan duration) => TryAcquireAsync(token, duration));
+            Mock.Setup(x => x.IsRetryDelayedAsync()).Returns(IsRetryDelayedAsync);
+            Mock.Setup(x => x.PublishAsync(It.IsAny<string>(), It.IsAny<StorySnapshot>())).Returns((string token, StorySnapshot value) => PublishAsync(token, value));
+            Mock.Setup(x => x.DelayRetryAsync(It.IsAny<string>(), It.IsAny<TimeSpan>())).Returns((string token, TimeSpan duration) => DelayRetryAsync(token, duration));
+            Mock.Setup(x => x.ReleaseAsync(It.IsAny<string>())).Returns((string token) => ReleaseAsync(token));
+        }
+
+        public StorySnapshot? StoredSnapshot { get; private set; }
         public TaskCompletionSource Released { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
         public TimeSpan? RetryDelay { get; private set; }
         private DateTimeOffset? _retryUntil;
@@ -448,8 +467,22 @@ public sealed class DistributedCacheTests
         }
     }
 
-    private sealed class FakeHackerNews(bool succeed = false, Task? resume = null, int? failingStoryId = null) : IHackerNewsClient
+    private sealed class HackerNewsMockState
     {
+        private readonly bool succeed;
+        private readonly Task? resume;
+        private readonly int? failingStoryId;
+        public Mock<IHackerNewsClient> Mock { get; } = new(MockBehavior.Strict);
+
+        public HackerNewsMockState(bool succeed = false, Task? resume = null, int? failingStoryId = null)
+        {
+            this.succeed = succeed;
+            this.resume = resume;
+            this.failingStoryId = failingStoryId;
+            Mock.Setup(x => x.GetBestStoryIdsAsync(It.IsAny<CancellationToken>())).Returns((CancellationToken token) => GetBestStoryIdsAsync(token));
+            Mock.Setup(x => x.GetStoryAsync(It.IsAny<int>(), It.IsAny<CancellationToken>())).Returns((int id, CancellationToken token) => GetStoryAsync(id, token));
+        }
+
         private int _calls;
         public int Calls => Volatile.Read(ref _calls);
 
@@ -483,28 +516,28 @@ public sealed class DistributedCacheTests
         }
     }
 
-    private sealed class FakePostgres(StorySnapshot? snapshot = null) : IPostgresSnapshotStore
+    private sealed class PostgresMockState
     {
-        public int Calls { get; private set; }
+        public Mock<IPostgresSnapshotStore> Mock { get; } = new(MockBehavior.Strict);
+        public int Calls => Mock.Invocations.Count;
 
-        public Task<StorySnapshot?> ReadAsync(CancellationToken cancellationToken)
+        public PostgresMockState(StorySnapshot? snapshot = null)
         {
-            Calls++;
-            return Task.FromResult(snapshot);
+            Mock.Setup(x => x.ReadAsync(It.IsAny<CancellationToken>())).ReturnsAsync(snapshot);
         }
     }
 
-    private sealed class FakePublisher : ISnapshotPublisher
+    private sealed class PublisherMockState
     {
-        public int Calls { get; private set; }
-
+        public Mock<ISnapshotPublisher> Mock { get; } = new(MockBehavior.Strict);
+        public int Calls => Mock.Invocations.Count;
         public StorySnapshot? PublishedSnapshot { get; private set; }
 
-        public Task PublishAsync(StorySnapshot snapshot, CancellationToken cancellationToken)
+        public PublisherMockState()
         {
-            Calls++;
-            PublishedSnapshot = snapshot;
-            return Task.CompletedTask;
+            Mock.Setup(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()))
+                .Callback<StorySnapshot, CancellationToken>((snapshot, _) => PublishedSnapshot = snapshot)
+                .Returns(Task.CompletedTask);
         }
     }
 }
