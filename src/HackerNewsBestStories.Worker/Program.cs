@@ -9,5 +9,6 @@ builder.Services.AddSingleton(_ => new ServiceBusClient(
 builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(
     builder.Configuration.GetConnectionString("Postgres")
     ?? throw new InvalidOperationException("Postgres connection required")));
+builder.Services.AddSingleton<IRankingRepository, PostgresRankingRepository>();
 builder.Services.AddHostedService<SnapshotWorker>();
 await builder.Build().RunAsync();
