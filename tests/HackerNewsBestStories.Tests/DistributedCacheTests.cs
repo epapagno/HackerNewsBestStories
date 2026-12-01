@@ -48,7 +48,7 @@ public sealed class DistributedCacheTests
         Assert.False(result.IsStale);
         Assert.Equal(1, redis.ReadCalls);
         Assert.Equal(0, redis.RefreshCalls);
-        Assert.Equal(0, hackerNews.Mock.Invocations.Count);
+        Assert.Empty(hackerNews.Mock.Invocations);
         postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
         publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
@@ -74,7 +74,7 @@ public sealed class DistributedCacheTests
         Assert.Equal(snapshot.FetchedAt, result.FetchedAt);
         Assert.Equal(snapshot.Stories.Select(s => s.Id), result.Stories.Select(s => s.Id));
         Assert.Equal(1, redis.AcquireCalls);
-        Assert.Equal(1, hackerNews.Mock.Invocations.Count);
+        Assert.Single(hackerNews.Mock.Invocations);
         postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(0));
         publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
@@ -173,7 +173,7 @@ public sealed class DistributedCacheTests
         Assert.Equal(1, redis.ReadCalls);
         postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(1));
         Assert.Equal(0, redis.RefreshCalls);
-        Assert.Equal(0, hackerNews.Mock.Invocations.Count);
+        Assert.Empty(hackerNews.Mock.Invocations);
         publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
     }
 
@@ -205,7 +205,7 @@ public sealed class DistributedCacheTests
         Assert.Equal(StatusCodes.Status503ServiceUnavailable, problem.Status);
         Assert.Null(response.Value);
         postgres.Mock.Verify(x => x.ReadAsync(It.IsAny<CancellationToken>()), Times.Exactly(redisUnavailable ? 1 : 2));
-        Assert.Equal(1, hackerNews.Mock.Invocations.Count);
+        Assert.Single(hackerNews.Mock.Invocations);
         Assert.Null(redis.StoredSnapshot);
         Assert.Equal(0, redis.PublishCalls);
         publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
@@ -246,7 +246,7 @@ public sealed class DistributedCacheTests
                 Assert.Equal(old.Stories.Take(5).Select(s => s.Id), result.Stories.Select(s => s.Id));
             });
             Assert.Equal(3, redis.AcquireCalls);
-            Assert.Equal(1, hackerNews.Mock.Invocations.Count);
+            Assert.Single(hackerNews.Mock.Invocations);
             publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
         }
         finally
@@ -314,7 +314,7 @@ public sealed class DistributedCacheTests
 
         Assert.True(initial.IsStale);
         Assert.Equal(TimeSpan.FromHours(3), redis.RetryDelay);
-        Assert.Equal(1, failingClient.Mock.Invocations.Count);
+        Assert.Single(failingClient.Mock.Invocations);
         Assert.Same(old, redis.StoredSnapshot);
 
         clock.Advance(TimeSpan.FromMinutes(179));
@@ -324,7 +324,7 @@ public sealed class DistributedCacheTests
 
         Assert.True(stale.IsStale);
         Assert.Equal(old.FetchedAt, stale.FetchedAt);
-        Assert.Equal(0, recoveredClient.Mock.Invocations.Count);
+        Assert.Empty(recoveredClient.Mock.Invocations);
         Assert.Equal(1, redis.AcquireCalls);
         publisher.Mock.Verify(x => x.PublishAsync(It.IsAny<StorySnapshot>(), It.IsAny<CancellationToken>()), Times.Exactly(0));
 
