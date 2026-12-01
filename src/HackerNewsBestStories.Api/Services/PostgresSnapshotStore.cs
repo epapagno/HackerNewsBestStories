@@ -3,7 +3,7 @@ using Npgsql;
 
 namespace HackerNewsBestStories.Api.Services;
 
-public sealed class PostgresSnapshotStore(NpgsqlDataSource database, ILogger<PostgresSnapshotStore> logger)
+public sealed class PostgresSnapshotStore(NpgsqlDataSource database, ILogger<PostgresSnapshotStore> logger) : IPostgresSnapshotStore
 {
     public async Task<StorySnapshot?> ReadAsync(CancellationToken cancellationToken)
     {
