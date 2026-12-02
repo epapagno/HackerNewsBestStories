@@ -1,5 +1,7 @@
 using System.Text.Json;
 using Azure.Messaging.ServiceBus;
+using HackerNewsBestStories.Data.Entities;
+using HackerNewsBestStories.Data.Repositories;
 
 namespace HackerNewsBestStories.Worker;
 
@@ -32,14 +34,26 @@ public sealed class SnapshotWorker(ServiceBusClient bus, IRankingRepository repo
         if (stories.ValueKind != JsonValueKind.Array || stories.GetArrayLength() > 500)
             throw new InvalidDataException("Invalid snapshot size");
         var ids = new HashSet<long>();
+        var entities = new List<StoryEntity>();
         foreach (var story in stories.EnumerateArray())
         {
             var id = story.GetProperty("Id").GetInt64();
             if (id <= 0 || !ids.Add(id))
                 throw new InvalidDataException("Invalid or duplicate story identifier");
+
+            entities.Add(new StoryEntity
+            {
+                Id = id,
+                Title = story.GetProperty("Title").GetString() ?? throw new InvalidDataException("Missing title"),
+                Url = story.GetProperty("Uri").GetString(),
+                Author = story.GetProperty("PostedBy").GetString() ?? throw new InvalidDataException("Missing author"),
+                PublishedAt = story.GetProperty("Time").GetDateTimeOffset().ToUniversalTime(),
+                Score = story.GetProperty("Score").GetInt32(),
+                CommentCount = story.GetProperty("CommentCount").GetInt32()
+            });
         }
 
-        await repository.SaveAsync(fetchedAt, stories.GetRawText(), ids.ToArray(), token);
+        await repository.SaveAsync(new RankingSnapshot(fetchedAt, entities), token);
         await args.CompleteMessageAsync(args.Message, token);
     }
 }
