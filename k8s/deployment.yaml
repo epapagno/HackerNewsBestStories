@@ -21,6 +21,14 @@ spec:
               name: epapagno-application-config
           - secretRef:
               name: epapagno-application-secret
+        env:
+          - name: Authentication__Schemes__Bearer__SigningKeys__0__Issuer
+            value: dotnet-user-jwts
+          - name: Authentication__Schemes__Bearer__SigningKeys__0__Value
+            valueFrom:
+              secretKeyRef:
+                name: epapagno-jwt-secret
+                key: JWT_SIGNING_KEY
         ports:
           - containerPort: 8080
         livenessProbe:
