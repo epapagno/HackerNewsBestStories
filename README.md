@@ -287,3 +287,11 @@ Existing unit tests exercise the legacy in-process cache, concurrency, cancellat
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
 - Distributed integration tests and deployment validation remain pending. No production throughput claims are made.
+
+## Database access (EF Core)
+
+The API and Worker share `HackerNewsBestStories.Data`, with one `IRankingRepository` / `RankingRepository` for reads and writes. A new DbContext is created per operation. The API retains its snapshot adapter so that its public response and cache contracts remain unchanged.
+
+The Worker applies EF Core migrations before starting the Service Bus consumer. Keep a single migration-running Worker instance and avoid overlapping Worker deployments while migrations are applied (EF Core 8). PostgreSQL must be reachable at startup; a failed migration prevents message consumption. The initial migration creates the original tables if absent and adopts an existing schema without dropping data. It assumes existing tables match the previous schema; back up and verify the schema before upgrading. Automatic rollback of this adoption migration is intentionally unsupported. All runtime ranking reads and writes use EF Core; only the initial schema adoption migration contains compatibility DDL.
+
+Reads use RepeatableRead for a consistent ranking and metadata. Writes use Serializable transactions and reject snapshots with timestamps no newer than the stored one. A conflicting transaction fails without acknowledging the Service Bus message, allowing normal redelivery. Real PostgreSQL concurrency and schema migration behavior need integration verification before production deployment.
