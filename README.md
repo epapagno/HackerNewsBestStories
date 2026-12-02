@@ -246,6 +246,36 @@ flowchart TD
 
 The provider is Npgsql.EntityFrameworkCore.PostgreSQL 8.0.11. Each repository operation creates and disposes its own DbContext through IDbContextFactory; no DbContext is shared between concurrent operations. Read queries use AsNoTracking, LINQ ordering and RepeatableRead to keep metadata and stories consistent. Writes use Serializable transactions, tracked entities and SaveChangesAsync. Equal or older timestamps are ignored; conflicting transactions fail without acknowledging the message. Redis and Service Bus continue to use their respective SDKs.
 
+### PostgreSQL connection string
+
+Both the API and Worker configure Entity Framework Core using `GetConnectionString("Postgres")`. The configuration key is `ConnectionStrings:Postgres` in .NET configuration, or `ConnectionStrings__Postgres` as an environment variable.
+
+| Execution environment | PostgreSQL host | Port |
+| --- | --- | --- |
+| Docker Compose | postgres | 5432 |
+| Kubernetes | epapagno-postgres | 5432 |
+| Local .NET process | localhost | 5432, if PostgreSQL is exposed on that port |
+
+Docker Compose constructs the connection string for both services from the variables in .env:
+
+```yaml
+ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+```
+
+For Kubernetes, set the following value in the epapagno-application-secret, replacing the placeholders with the credentials used by epapagno-postgres-secret:
+
+```text
+Host=epapagno-postgres;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>
+```
+
+For local .NET execution against a PostgreSQL instance reachable from the host, set the environment variable in the current PowerShell session:
+
+```powershell
+$env:ConnectionStrings__Postgres = 'Host=localhost;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>'
+```
+
+The current Compose file does not publish PostgreSQL's port to the host. A local .NET process therefore requires a separately reachable PostgreSQL instance or an explicit local port mapping. Do not use the Docker service hostname from a host-side process. Keep real credentials out of tracked configuration files and use the same credentials for the API, Worker and database. For existing PostgreSQL volumes, changing .env alone does not recreate users or reset passwords.
+
 ### Initial migration and upgrade procedure
 
 The Worker runs Database.MigrateAsync() before it starts consuming Service Bus messages. The API does not run migrations.
