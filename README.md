@@ -152,7 +152,10 @@ If persistence or commit fails, the Worker does not complete the message; normal
 
 ```mermaid
 flowchart TD
-    C[Consumer] --> I[Ingress controller]
+    C[Consumer - epapagno-hackernews.local] --> LB[Traefik LoadBalancer]
+    subgraph INFRA[Namespace epapagno-infrastructure]
+        LB --> I[Traefik Ingress controller]
+    end
     subgraph NS[Namespace epapagno-hackernews]
         I --> AS[API ClusterIP Service]
         AS --> A1[API Pod 1]
@@ -393,49 +396,143 @@ docker compose stop
 
 ### Kubernetes (Docker Desktop kind)
 
-Use a dedicated namespace, epapagno-hackernews. Create the namespace first:
+Prerequisites: Docker Desktop with a running kind-based Kubernetes cluster, kubectl, Helm and the .NET 8 SDK. Run the commands from the repository root in PowerShell. This walkthrough was validated on the single-node desktop-control-plane cluster.
+
+#### 1. Prepare the cluster and images
+
+```powershell
+kubectl get nodes
+docker compose down
+docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
+docker build -t epapagno-persistence-worker:2.0 -f worker.dockerfile .
+docker save -o hackernews-2.0.tar epapagno-hackernews-api:2.0 epapagno-persistence-worker:2.0
+docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
+docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
+docker exec desktop-control-plane ctr -n k8s.io images ls | Select-String "epapagno"
+```
+
+Stopping Compose is recommended when running both environments on a resource-constrained machine. Do not add -v: preserve its PostgreSQL volume. Compose and Kubernetes have independent databases. The k8s.io namespace above belongs to containerd, not to the Kubernetes API. The manifests use local application images with imagePullPolicy: Never. Import these images into every eligible node if using a multi-node cluster.
+
+#### 2. Create the namespace and Secrets
 
 ```powershell
 kubectl apply -f k8s/namespace.yaml
+kubectl create secret generic epapagno-postgres-secret --from-literal=POSTGRES_USER='<username>' --from-literal=POSTGRES_PASSWORD='<password>' --from-literal=POSTGRES_DB='<database>' -n epapagno-hackernews
+kubectl create secret generic epapagno-application-secret --from-literal='ConnectionStrings__Postgres=Host=epapagno-postgres;Port=5432;Database=<database>;Username=<username>;Password=<password>' -n epapagno-hackernews
+kubectl create secret generic epapagno-emulator-secret --from-literal=ACCEPT_EULA=Y --from-literal=MSSQL_SA_PASSWORD='<strong-dedicated-password>' -n epapagno-hackernews
 ```
 
-Create the following Secrets in that namespace using your own credentials.
-Do not commit real secrets.
+Replace all placeholders with your own credentials. Kubernetes credentials may differ from Compose credentials, but the application connection string must match the PostgreSQL Secret. Use ACCEPT_EULA=Y only after accepting the applicable license terms. Do not commit credentials or paste secrets into shared logs. On existing installations, reuse the existing Secrets or deliberately manage credential rotation; the create commands are for a fresh namespace.
 
-| Secret | Required keys |
-| --- | --- |
-| epapagno-postgres-secret | POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB |
-| epapagno-application-secret | ConnectionStrings__Postgres |
-| epapagno-emulator-secret | ACCEPT_EULA, MSSQL_SA_PASSWORD |
+#### 3. Deploy the application
 
-The PostgreSQL connection string must use Host=epapagno-postgres and match
-the PostgreSQL Secret. ACCEPT_EULA must be Y only after accepting the terms.
-
-Build and import both local images. On an existing deployment, back up PostgreSQL, then scale the old Worker to zero and wait for its Pod to terminate before applying the manifests. For a fresh deployment, skip the scale and wait commands.
+For an upgrade, back up PostgreSQL and stop the old Worker before applying migrations. Skip these two commands on a fresh deployment:
 
 ```powershell
 kubectl scale deployment/epapagno-persistence-worker --replicas=0 -n epapagno-hackernews
 kubectl wait --for=delete pod -l app=epapagno-persistence-worker -n epapagno-hackernews --timeout=120s
 ```
 
-The manifests restore one Worker replica. The current Worker Deployment uses the default rolling-update strategy; do not allow overlapping migration-running Workers during upgrades.
+The manifests restore one Worker replica. The current Worker Deployment uses the default rolling-update strategy; do not allow overlapping migration-running Workers during upgrades (EF Core 8). Use a new image tag and update the manifests for subsequent releases, or recreate existing Pods when reusing local image tags.
 
 ```powershell
-docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
-docker build -t epapagno-persistence-worker:2.0 -f worker.dockerfile .
-docker save -o hackernews-2.0.tar epapagno-hackernews-api:2.0 epapagno-persistence-worker:2.0
-docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
-docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
-kubectl apply -n epapagno-hackernews -f k8s/
+kubectl apply -f k8s/ -n epapagno-hackernews
 kubectl get pods,svc,pvc -n epapagno-hackernews
-kubectl logs deployment/epapagno-persistence-worker -n epapagno-hackernews --tail=100
+kubectl get pods -n epapagno-hackernews -o wide
 ```
 
-Check the migration history and persisted rows in PostgreSQL before considering the upgrade successful. Use a fresh image tag and update the manifests for subsequent releases, or recreate existing Pods when reusing local image tags.
+Expect seven Pods: two API replicas and one each for the Worker, PostgreSQL, Redis, SQL Server and Service Bus. The first deployment may take several minutes while Kubernetes pulls infrastructure images. Investigate prolonged startup with:
+
+```powershell
+kubectl get events -n epapagno-hackernews --sort-by=.lastTimestamp
+kubectl logs deployment/epapagno-servicebus -n epapagno-hackernews --tail=80
+kubectl logs deployment/epapagno-persistence-worker -n epapagno-hackernews --since=2m
+```
+
+Service Bus should report successful startup and creation of story-snapshots. Temporary Worker connection errors and startup restarts were observed while dependencies were initializing; the Worker recovered once dependencies were available. Check recent logs and readiness instead of assuming Running alone proves functionality. The emulator configuration uses TTL PT1H and duplicate detection history PT5M, as in Compose.
+
+#### 4. Verify EF Core migrations
+
+```powershell
+kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \\dt'
+kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM \\\"__EFMigrationsHistory\\\";\"'
+```
+
+Expect stories, ranking_metadata and __EFMigrationsHistory, with migration ID 20261202010000_InitialRanking. The Worker applies the migration automatically. The PostgreSQL PVC is independent of the Compose volume.
+
+#### 5. Install the Traefik Ingress Controller
+
+The application Ingress requires a controller and does not install one itself. If the matching controller is not already present, install Traefik in a separate infrastructure namespace:
+
+```powershell
+helm list -A
+helm repo add traefik https://traefik.github.io/charts
+helm repo update traefik
+helm install epapagno-traefik traefik/traefik --namespace epapagno-infrastructure --create-namespace --set ingressClass.enabled=true --set ingressClass.name=epapagno-traefik --set ingressClass.isDefaultClass=false --set providers.kubernetesIngress.ingressClass=epapagno-traefik --set service.spec.type=LoadBalancer
+kubectl get pods,svc -n epapagno-infrastructure
+kubectl get ingress -n epapagno-hackernews
+```
+
+The tested installation ran Traefik v3.8.0. The Helm chart version was not recorded; this command uses the available chart rather than pinning a specific release. For reproducible deployments, record and pin the chart version after verifying its schema. Use service.spec.type=LoadBalancer for the tested chart; the older service.type key failed schema validation. If Traefik is already installed, inspect its release and IngressClass rather than installing a duplicate.
+
+Wait for the Traefik Pod to be Ready (1/1). If startup probes fail, inspect events and previous container logs:
+
+```powershell
+kubectl get events -n epapagno-infrastructure --sort-by=.lastTimestamp
+kubectl logs deployment/epapagno-traefik -n epapagno-infrastructure --previous --tail=80
+```
+
+Initial probe failures recovered in the tested environment without changing the probes. The LoadBalancer must be accessible from Windows on port 80.
+
+#### 6. Configure the local hostname
+
+The application manifest k8s/ingress.yaml matches host epapagno-hackernews.local, path prefix /api/stories and IngressClass epapagno-traefik.
+
+Open the Windows hosts file from an elevated PowerShell session:
+
+```powershell
+notepad C:\Windows\System32\drivers\etc\hosts
+```
+
+Add this entry for the local Docker Desktop LoadBalancer:
+
+```text
+127.0.0.1 epapagno-hackernews.local
+```
+
+This is local hostname resolution, not public DNS. Traffic flows through Traefik, the application Ingress and the API ClusterIP Service to the API Pods. No application Pod restart is needed for Ingress rule changes.
+
+```powershell
+kubectl apply -f k8s/ingress.yaml -n epapagno-hackernews
+curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+```
+
+Expect HTTP 200 after a successful refresh. The first request against empty stores can take significantly longer than subsequent cached requests.
+
+#### 7. Validate persistence and cache recovery
+
+After a successful upstream refresh, allow asynchronous persistence to finish, then inspect PostgreSQL:
+
+```powershell
+kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT count(*) FROM stories;\"'
+kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM ranking_metadata;\"'
+```
+
+In the manual validation, 200 stories were persisted even though the request asked for ten. The ranking size depends on the provider, up to 500.
+
+Only in the local test environment, after confirming a fresh persisted ranking, invalidate the specific Redis key and repeat the request twice:
+
+```powershell
+kubectl exec deployment/epapagno-redis -n epapagno-hackernews -- redis-cli DEL 'hackernews:{best}:snapshot'
+curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+```
+
+Expect X-Data-Origin: Local, followed by Cache once Redis is hydrated. This validates EF Core reads and shared-cache recovery with two API replicas deployed. It does not by itself prove which replica served each request or validate concurrent refresh coordination.
 
 ### Swagger
 
-Swagger UI is enabled in the Development environment only. Set ASPNETCORE_ENVIRONMENT=Development for the API and open /swagger on its exposed HTTP port.
+Swagger UI is enabled in the Development environment only. Set ASPNETCORE_ENVIRONMENT=Development for the API and open /swagger on its exposed HTTP port. The current Kubernetes Ingress only routes /api/stories; accessing Swagger through that Ingress requires an additional route or a temporary Service port-forward.
 
 ## Testing
 
@@ -447,7 +544,25 @@ dotnet build
 dotnet test
 ```
 
-The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository; the initial PostgreSQL migration and both Docker image builds have been verified locally. Real ranking writes, reads, transaction isolation, existing-schema adoption and Kubernetes integration remain to be verified.
+The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository. Manual integration validation confirmed migrations, ranking writes and reads, and cache recovery in both Docker Compose and Kubernetes. Concurrent PostgreSQL writes, duplicate/older message handling against real PostgreSQL and adoption of a pre-existing schema remain unverified.
+
+### Manual integration results
+
+The following results were reported during the local deployment walkthrough:
+
+| Check | Docker Compose | Kubernetes |
+| --- | --- | --- |
+| Application images build | Passed | Passed |
+| Infrastructure and application startup | Passed | Passed (seven application Pods) |
+| Initial EF Core migration and history entry | Passed | Passed |
+| Successful Hacker News retrieval | Passed | Passed |
+| Asynchronous persistence via Service Bus and Worker | Passed (200 stories) | Passed (200 stories) |
+| Redis cache response | Passed | Passed |
+| EF Core read after Redis snapshot deletion (Local) | Passed | Passed |
+| Redis rehydration (next response: Cache) | Passed | Passed |
+| Traefik access via epapagno-hackernews.local | Not applicable | Passed |
+
+All 26 unit tests also passed. Cold requests were noticeably slower than cached requests; no formal performance benchmark was conducted. Startup ordering, production readiness, concurrent replica behavior and failure scenarios are separate from these functional checks.
 
 ### Distributed validation checklist
 
@@ -468,5 +583,5 @@ The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, 
 - When Redis is unreachable, a PostgreSQL hit is returned without scheduling a refresh; otherwise the legacy in-process cache is used.
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
-- Local Compose startup and initial EF migration were confirmed. Full persistence/recovery, concurrency integration and Kubernetes deployment validation remain pending. No production throughput claims are made.
+- The main persistence and cache recovery flow was manually validated in Compose and Kubernetes. Real PostgreSQL concurrent writes, duplicate/older messages, existing-schema adoption and comprehensive distributed failure tests remain pending. No production throughput claims are made.
 - Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.
