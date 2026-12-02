@@ -212,26 +212,12 @@ ASP.NET Core environment variables can override these settings using double unde
 
 | Project | Responsibility |
 | --- | --- |
-| HackerNewsBestStories.Api | REST endpoints, authentication (planned), ranking retrieval and cache orchestration. |
-| HackerNewsBestStories.Worker | Service Bus message consumption and asynchronous persistence. |
-| HackerNewsBestStories.Data | Shared EF Core entities, repository, database context and migrations. |
-| HackerNewsBestStories.Tests | Automated tests. |
+| API | HTTP endpoints, ranking retrieval, distributed cache and message publication. |
+| Worker | Background message consumption and ranking persistence. |
+| Data | Shared EF Core entities, DbContext, repository and migrations. |
+| Tests | Unit and service behavior tests. |
 
-The API and Worker depend on Data, not on each other.
-
-```mermaid
-flowchart TD
-    A[API snapshot adapter] -->|ReadAsync| R[IRankingRepository]
-    W[Worker] -->|SaveAsync| R
-    subgraph DATA[HackerNewsBestStories.Data]
-        R --> RR[RankingRepository]
-        RR --> F[IDbContextFactory]
-        F --> C[HackerNewsDbContext]
-    end
-    C --> P[(PostgreSQL)]
-```
-
-The provider is Npgsql.EntityFrameworkCore.PostgreSQL 8.0.11. Each repository operation creates and disposes its own DbContext through IDbContextFactory; no DbContext is shared between concurrent operations. Read queries use AsNoTracking, LINQ ordering and RepeatableRead to keep metadata and stories consistent. Writes use Serializable transactions, tracked entities and SaveChangesAsync. Equal or older timestamps are ignored; conflicting transactions fail without acknowledging the message. Redis and Service Bus continue to use their respective SDKs.
+API and Worker depend on Data through the shared repository. Reads use RepeatableRead transactions; writes use Serializable transactions and ignore older or duplicate snapshots. Each operation uses its own DbContext.
 
 ### PostgreSQL connection string
 
