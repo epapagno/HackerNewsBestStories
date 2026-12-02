@@ -5,7 +5,8 @@ metadata:
 spec:
   ingressClassName: epapagno-traefik
   rules:
-    - http:
+    - host: epapagno-hackernews.local
+      http:
         paths:
           - path: /api/stories
             pathType: Prefix
