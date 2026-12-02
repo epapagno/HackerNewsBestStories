@@ -8,12 +8,18 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HackerNewsBestStories.Tests
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HackerNewsBestStories.Worker", "src\HackerNewsBestStories.Worker\HackerNewsBestStories.Worker.csproj", "{D1C3B02A-0B23-4F59-9C27-DF83A164729E}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "HackerNewsBestStories.Data", "src\HackerNewsBestStories.Data\HackerNewsBestStories.Data.csproj", "{B128BD67-73F4-4B12-A337-8B57CECC9C28}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
 		Release|Any CPU = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{B128BD67-73F4-4B12-A337-8B57CECC9C28}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B128BD67-73F4-4B12-A337-8B57CECC9C28}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B128BD67-73F4-4B12-A337-8B57CECC9C28}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B128BD67-73F4-4B12-A337-8B57CECC9C28}.Release|Any CPU.Build.0 = Release|Any CPU
 		{D1C3B02A-0B23-4F59-9C27-DF83A164729E}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
 		{D1C3B02A-0B23-4F59-9C27-DF83A164729E}.Debug|Any CPU.Build.0 = Debug|Any CPU
 		{D1C3B02A-0B23-4F59-9C27-DF83A164729E}.Release|Any CPU.ActiveCfg = Release|Any CPU

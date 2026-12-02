@@ -1,6 +1,6 @@
 # Hacker News Best Stories API
 
-ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence and local Docker Compose / Kubernetes deployment.
+ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence with Entity Framework Core 8 and PostgreSQL, and local Docker Compose / Kubernetes deployment.
 
 ## API contract
 
@@ -43,10 +43,10 @@ flowchart LR
     A --> D[[Data source selection]]
     D -->|Shared cache| R[(Redis)]
     D -->|External refresh| H[Hacker News API]
-    D -->|Persistent fallback| P[(PostgreSQL)]
+    D -->|Persistent fallback via EF Core| P[(PostgreSQL)]
     A -->|Publish refreshed snapshot| B[Service Bus emulator]
     B -->|Deliver message| W[Persistence Worker]
-    W -->|Transactional write| P
+    W -->|Transactional write via EF Core| P
     B -->|Internal dependency| S[(SQL Server)]
 ```
 
@@ -134,19 +134,19 @@ sequenceDiagram
     R-->>A: Accepted
     A->>B: Send complete ranking
     B-->>W: Deliver snapshot
-    W->>P: Begin transaction and acquire advisory lock
+    W->>P: Begin Serializable transaction via EF Core
     W->>P: Compare fetched_at
     alt Newer snapshot
-        W->>P: Upsert stories and metadata
-        W->>P: Delete stories outside ranking
+        W->>P: Add or update tracked stories and metadata
+        W->>P: Remove stories outside ranking and SaveChangesAsync
     else Older or duplicate snapshot
         Note over W,P: Keep existing ranking
     end
     W->>P: Commit transaction
-    W->>B: Complete message
+    W->>B: Complete message after successful commit
 ```
 
-If broker publication fails, the API logs the error and can still serve the Redis snapshot. Automatic replay of failed publications is not implemented.
+If persistence or commit fails, the Worker does not complete the message; normal Service Bus redelivery applies. If broker publication fails, the API logs the error and can still serve the Redis snapshot. Automatic replay of failed publications is not implemented.
 
 ### Kubernetes topology
 
@@ -181,6 +181,7 @@ The ingress controller and storage provisioner are cluster infrastructure; they 
 | --- | --- |
 | Redis | Shared ranking and token-owned refresh lease across API replicas |
 | PostgreSQL | Durable latest ranking, with transactional replacement and timestamp-based idempotency |
+| EF Core 8 | Shared relational data access using one repository, LINQ and migrations |
 | Service Bus emulator | Decouple persistence from HTTP reads without an Azure subscription |
 | Worker | Independent consumer; acknowledges messages only after database commit |
 | Demand-driven refresh | Avoid upstream traffic when no requests arrive |
@@ -202,6 +203,91 @@ Defaults from the API options and appsettings.json:
 
 ASP.NET Core environment variables can override these settings using double underscores. Distributed snapshots remain available after logical expiry. Bounded concurrency is not a requests-per-second quota.
 
+## Data access and EF Core migrations
+
+### Project structure
+
+```text
+src/
+  HackerNewsBestStories.Api/
+  HackerNewsBestStories.Worker/
+  HackerNewsBestStories.Data/
+    Entities/
+      StoryEntity.cs
+      RankingMetadataEntity.cs
+    Configurations/
+      StoryConfiguration.cs
+      RankingMetadataConfiguration.cs
+    Repositories/
+      IRankingRepository.cs
+      RankingRepository.cs
+      RankingSnapshot.cs
+    Migrations/
+      20261202010000_InitialRanking.cs
+      HackerNewsDbContextModelSnapshot.cs
+    HackerNewsDbContext.cs
+tests/
+  HackerNewsBestStories.Tests/
+```
+
+The API and Worker reference Data, which has no dependency on either executable project. Both use the same `IRankingRepository` with `ReadAsync` and `SaveAsync`. The API retains its snapshot adapter to map database entities to API models and preserve cache contracts. The Worker maps the Service Bus message into a typed `RankingSnapshot`.
+
+```mermaid
+flowchart TD
+    A[API snapshot adapter] -->|ReadAsync| R[IRankingRepository]
+    W[Worker] -->|SaveAsync| R
+    subgraph DATA[HackerNewsBestStories.Data]
+        R --> RR[RankingRepository]
+        RR --> F[IDbContextFactory]
+        F --> C[HackerNewsDbContext]
+    end
+    C --> P[(PostgreSQL)]
+```
+
+The provider is Npgsql.EntityFrameworkCore.PostgreSQL 8.0.11. Each repository operation creates and disposes its own DbContext through IDbContextFactory; no DbContext is shared between concurrent operations. Read queries use AsNoTracking, LINQ ordering and RepeatableRead to keep metadata and stories consistent. Writes use Serializable transactions, tracked entities and SaveChangesAsync. Equal or older timestamps are ignored; conflicting transactions fail without acknowledging the message. Redis and Service Bus continue to use their respective SDKs.
+
+### PostgreSQL connection string
+
+Both the API and Worker configure Entity Framework Core using `GetConnectionString("Postgres")`. The configuration key is `ConnectionStrings:Postgres` in .NET configuration, or `ConnectionStrings__Postgres` as an environment variable.
+
+| Execution environment | PostgreSQL host | Port |
+| --- | --- | --- |
+| Docker Compose | postgres | 5432 |
+| Kubernetes | epapagno-postgres | 5432 |
+| Local .NET process | localhost | 5432, if PostgreSQL is exposed on that port |
+
+Docker Compose constructs the connection string for both services from the variables in .env:
+
+```yaml
+ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+```
+
+For Kubernetes, set the following value in the epapagno-application-secret, replacing the placeholders with the credentials used by epapagno-postgres-secret:
+
+```text
+Host=epapagno-postgres;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>
+```
+
+For local .NET execution against a PostgreSQL instance reachable from the host, set the environment variable in the current PowerShell session:
+
+```powershell
+$env:ConnectionStrings__Postgres = 'Host=localhost;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>'
+```
+
+The current Compose file does not publish PostgreSQL's port to the host. A local .NET process therefore requires a separately reachable PostgreSQL instance or an explicit local port mapping. Do not use the Docker service hostname from a host-side process. Keep real credentials out of tracked configuration files and use the same credentials for the API, Worker and database. For existing PostgreSQL volumes, changing .env alone does not recreate users or reset passwords.
+
+### Initial migration and upgrade procedure
+
+The Worker runs Database.MigrateAsync() before it starts consuming Service Bus messages. The API does not run migrations.
+
+- On a fresh database, the initial migration creates stories and ranking_metadata.
+- On an existing database, it adopts the previous tables without dropping data, provided their schema matches the previous release. Back up the database and verify the schema before upgrading.
+- EF Core records the applied migration in __EFMigrationsHistory. The initial migration contains compatibility DDL (CREATE TABLE IF NOT EXISTS); runtime ranking reads and writes no longer contain handwritten SQL.
+- Automatic rollback of this initial adoption migration is intentionally unsupported. Restore a verified backup if a rollback is required.
+- Keep exactly one migration-running Worker and avoid overlapping Worker deployments (EF Core 8). PostgreSQL must be reachable and the configured database user must have schema creation/alteration permissions. A failed migration prevents the consumer from starting.
+
+Do not remove the PostgreSQL volume or PVC merely to apply a migration. The existing connection string key remains ConnectionStrings__Postgres. No EF CLI installation is required to run the included migration.
+
 ## Getting started (local development)
 
 The API serves the ranking from Cache, Local persistence or External provider.
@@ -210,15 +296,99 @@ the relational stories and ranking_metadata tables before acknowledging messages
 
 ### Docker Compose
 
-Copy .env.example to .env, supply PostgreSQL credentials and a strong SQL Server
-password, and accept the emulator and SQL Server license terms before setting
-ACCEPT_EULA=Y. Run:
+Run commands from the repository root in PowerShell. Copy .env.example to .env only if it does not already exist. Set PostgreSQL credentials and a strong, dedicated MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit .env or share logs containing passwords.
+
+#### 1. Validate and build
 
 ```powershell
+Test-Path .env
 docker compose config --quiet
-docker compose up --build -d
-docker compose ps
+dotnet test
+docker compose build
+```
+
+Expected: .env exists, Compose configuration is valid, 26 tests pass and both application images build. Run these steps separately and stop if any fails; no automatic CI/CD test gate is currently assumed for this local workflow.
+
+#### 2. Start the infrastructure
+
+For an upgrade, back up PostgreSQL and stop the existing Worker before starting the updated version. Skip the stop command on a fresh deployment.
+
+```powershell
+docker compose stop worker
+docker compose up -d --no-build
+docker compose ps -a
+```
+
+The -d flag runs services in the background. --no-build reuses the images built above. The first run may download large infrastructure images. Six services should eventually be running: API, Worker, PostgreSQL, Redis, SQL Server and Service Bus. Container status Up does not by itself prove application readiness.
+
+```powershell
+docker compose logs --tail=80 servicebus
+docker compose logs --tail=80 worker
+docker compose logs --since=2m worker
+docker compose exec redis redis-cli ping
+curl.exe -i http://localhost:8081/health/ready
+```
+
+Expected: Service Bus reports "Emulator Service is Successfully Up!" and creates story-snapshots; Redis returns PONG. The API health endpoint returns HTTP 200 (it is not a dependency readiness check). Initial Worker ConnectionRefused or MessagingEntityNotFound errors can occur while Service Bus initializes; check that errors stop once the queue exists. The SDK retries connections. Follow logs with docker compose logs -f; Ctrl+C stops log following, not the detached services.
+
+#### 3. Verify EF Core migrations
+
+The following commands run psql inside the PostgreSQL container using the configured database credentials. The backslash in the psql meta-command must survive the shell. List the tables:
+
+```powershell
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \\dt'
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM \\\"__EFMigrationsHistory\\\";\"'
+```
+
+Expected tables: stories, ranking_metadata and __EFMigrationsHistory. Expected migration ID: 20261202010000_InitialRanking. This migration and its history entry were confirmed during the local Compose deployment. Empty ranking tables are normal before the first successful refresh.
+
+#### 4. Verify the complete data flow
+
+```powershell
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+docker compose logs --since=2m worker
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM ranking_metadata;\"'
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT count(*) FROM stories;\"'
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+```
+
+Expected on a cold start with both stores empty and a successful upstream refresh: HTTP 200, X-Data-Origin: External, then Cache on a subsequent request. Wait for asynchronous persistence before querying PostgreSQL. Metadata should contain the original fetched timestamp and the story count should match the full persisted ranking (up to 500), not just the requested ten. HTTP 200 alone does not establish that the message was persisted.
+
+To verify EF Core reads, only after confirming a fresh, nonempty persisted ranking, remove the specific Redis snapshot key in this disposable local test environment. This deliberately invalidates that cached ranking; do not use FLUSHALL or delete the PostgreSQL volume.
+
+```powershell
+docker compose exec redis redis-cli DEL 'hackernews:{best}:snapshot'
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+```
+
+Expected: Local on recovery, then Cache after Redis hydration, with the original fetched timestamp. A failed upstream request prevents cold-start end-to-end validation; do not report the persistence path as passed without checking actual rows.
+
+#### Troubleshooting Service Bus Emulator
+
+| Symptom | Action |
+| --- | --- |
+| EULA not accepted | Review license terms and set ACCEPT_EULA=Y if accepted. |
+| SQL Server login failure | Ensure MSSQL_SA_PASSWORD is strong and identical for both SQL Server and the emulator. |
+| TTL exceeds one hour | Config.json uses DefaultMessageTimeToLive=PT1H. |
+| Duplicate detection window exceeds five minutes | Config.json uses DuplicateDetectionHistoryTimeWindow=PT5M, even with RequiresDuplicateDetection=false. |
+| Worker cannot connect during startup | Inspect recent logs after the emulator has created the queue. |
+| Emulator terminates with exit 139 | Inspect the preceding exception; the exit code alone is not a diagnosis. |
+
+The local queue config is infra/servicebus/Config.json; Kubernetes uses the matching ConfigMap in k8s/servicebus.yaml. The lock duration is one minute and maximum delivery count is ten. The emulator may log its SQL password in plaintext; redact logs and rotate exposed credentials. It can recreate its internal SQL databases on startup; do not assume queued messages survive a restart.
+
+After correcting only the queue configuration, recreate only Service Bus:
+
+```powershell
+docker compose up -d --force-recreate --no-deps --no-build servicebus
+```
+
+If changing SQL Server credentials in this disposable environment, recreation of SQL Server and Service Bus loses their internal state (SQL Server has no configured persistent volume). It does not remove PostgreSQL's named volume. Do not remove volumes to fix unrelated broker errors.
+
+To stop the local environment without deleting containers or PostgreSQL data:
+
+```powershell
+docker compose stop
 ```
 
 ### Kubernetes (Docker Desktop kind)
@@ -241,7 +411,14 @@ Do not commit real secrets.
 The PostgreSQL connection string must use Host=epapagno-postgres and match
 the PostgreSQL Secret. ACCEPT_EULA must be Y only after accepting the terms.
 
-Build and import both local images:
+Build and import both local images. On an existing deployment, back up PostgreSQL, then scale the old Worker to zero and wait for its Pod to terminate before applying the manifests. For a fresh deployment, skip the scale and wait commands.
+
+```powershell
+kubectl scale deployment/epapagno-persistence-worker --replicas=0 -n epapagno-hackernews
+kubectl wait --for=delete pod -l app=epapagno-persistence-worker -n epapagno-hackernews --timeout=120s
+```
+
+The manifests restore one Worker replica. The current Worker Deployment uses the default rolling-update strategy; do not allow overlapping migration-running Workers during upgrades.
 
 ```powershell
 docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
@@ -251,7 +428,10 @@ docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
 docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
 kubectl apply -n epapagno-hackernews -f k8s/
 kubectl get pods,svc,pvc -n epapagno-hackernews
+kubectl logs deployment/epapagno-persistence-worker -n epapagno-hackernews --tail=100
 ```
+
+Check the migration history and persisted rows in PostgreSQL before considering the upgrade successful. Use a fresh image tag and update the manifests for subsequent releases, or recreate existing Pods when reusing local image tags.
 
 ### Swagger
 
@@ -263,18 +443,20 @@ With the .NET 8 SDK installed:
 
 ```powershell
 dotnet restore
+dotnet build
 dotnet test
 ```
 
-Existing unit tests exercise the legacy in-process cache, concurrency, cancellation and refresh behavior using a controlled upstream and clock. Distributed integration coverage is still pending.
+The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository; the initial PostgreSQL migration and both Docker image builds have been verified locally. Real ranking writes, reads, transaction isolation, existing-schema adoption and Kubernetes integration remain to be verified.
 
 ### Distributed validation checklist
 
 - Empty stores: External response, then Cache on subsequent requests.
-- Verify worker logs and relational rows in PostgreSQL.
+- Verify both Docker images build, Worker startup migrations succeed, and __EFMigrationsHistory contains the initial migration.
+- Verify Worker logs and relational rows in PostgreSQL after a successful refresh.
 - Delete the Redis snapshot in a test environment and verify Local recovery.
 - Verify stale responses preserve the original retrieval timestamp.
-- Verify older or duplicate messages cannot replace a newer ranking.
+- Verify older or duplicate messages cannot replace a newer ranking (manual integration check; not covered by the current unit tests).
 - Verify concurrent replicas coordinate refreshes and upstream failures preserve existing data.
 - Verify HTTP 503 when no usable data exists and refresh fails.
 - Verify response headers in Swagger.
@@ -286,4 +468,5 @@ Existing unit tests exercise the legacy in-process cache, concurrency, cancellat
 - When Redis is unreachable, a PostgreSQL hit is returned without scheduling a refresh; otherwise the legacy in-process cache is used.
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
-- Distributed integration tests and deployment validation remain pending. No production throughput claims are made.
+- Local Compose startup and initial EF migration were confirmed. Full persistence/recovery, concurrency integration and Kubernetes deployment validation remain pending. No production throughput claims are made.
+- Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.

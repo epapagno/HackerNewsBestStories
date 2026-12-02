@@ -1,4 +1,6 @@
-using Npgsql;
+using HackerNewsBestStories.Data;
+using HackerNewsBestStories.Data.Repositories;
+using Microsoft.EntityFrameworkCore;
 using Azure.Messaging.ServiceBus;
 using HackerNewsBestStories.Api.Options;
 using HackerNewsBestStories.Api.Services;
@@ -41,7 +43,8 @@ builder.Services.AddSingleton<IRedisSnapshotStore, RedisSnapshotStore>();
 var postgresConnection = builder.Configuration.GetConnectionString("Postgres");
 if (!string.IsNullOrWhiteSpace(postgresConnection))
 {
-    builder.Services.AddSingleton(_ => NpgsqlDataSource.Create(postgresConnection));
+    builder.Services.AddDbContextFactory<HackerNewsDbContext>(options => options.UseNpgsql(postgresConnection));
+    builder.Services.AddSingleton<IRankingRepository, RankingRepository>();
     builder.Services.AddSingleton<IPostgresSnapshotStore, PostgresSnapshotStore>();
 }
 var busConnection = builder.Configuration.GetConnectionString("ServiceBus");

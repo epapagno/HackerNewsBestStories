@@ -1,5 +1,6 @@
 using Azure.Messaging.ServiceBus;
 using HackerNewsBestStories.Worker;
+using HackerNewsBestStories.Data.Repositories;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
 using Xunit;
@@ -8,6 +9,17 @@ namespace HackerNewsBestStories.Tests;
 
 public sealed class SnapshotWorkerTests
 {
+    private static bool Matches(RankingSnapshot snapshot, DateTimeOffset fetchedAt) =>
+        snapshot.FetchedAt == fetchedAt &&
+        snapshot.Stories.Count == 1 &&
+        snapshot.Stories[0].Id == 1 &&
+        snapshot.Stories[0].Title == "Story 1" &&
+        snapshot.Stories[0].Url == "https://example.com/1" &&
+        snapshot.Stories[0].Author == "tester" &&
+        snapshot.Stories[0].PublishedAt == new DateTimeOffset(2026, 1, 1, 10, 0, 0, TimeSpan.Zero) &&
+        snapshot.Stories[0].Score == 100 &&
+        snapshot.Stories[0].CommentCount == 5;
+
     [Fact]
     public async Task NewRanking_SavesBeforeCompletingMessage()
     {
@@ -23,9 +35,7 @@ public sealed class SnapshotWorkerTests
         var saved = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var started = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
 
-        repository.Setup(r => r.SaveAsync(fetchedAt, storiesJson,
-                It.Is<long[]>(ids => ids.SequenceEqual(new long[] { 1 })),
-                CancellationToken.None))
+        repository.Setup(r => r.SaveAsync(It.Is<RankingSnapshot>(snapshot => Matches(snapshot, fetchedAt)), CancellationToken.None))
             .Callback(() => started.TrySetResult())
             .Returns(saved.Task);
 
@@ -52,9 +62,7 @@ public sealed class SnapshotWorkerTests
         await processing.WaitAsync(TimeSpan.FromSeconds(5));
 
         // Assert
-        repository.Verify(r => r.SaveAsync(fetchedAt, storiesJson,
-            It.Is<long[]>(ids => ids.SequenceEqual(new long[] { 1 })),
-            CancellationToken.None), Times.Once);
+        repository.Verify(r => r.SaveAsync(It.Is<RankingSnapshot>(snapshot => Matches(snapshot, fetchedAt)), CancellationToken.None), Times.Once);
         receiver.Verify(r => r.CompleteMessageAsync(message, CancellationToken.None), Times.Once);
     }
 
@@ -72,9 +80,7 @@ public sealed class SnapshotWorkerTests
         var receiver = new Mock<ServiceBusReceiver>();
         var failure = new InvalidOperationException("Synthetic transaction failure.");
 
-        repository.Setup(r => r.SaveAsync(fetchedAt, storiesJson,
-                It.Is<long[]>(ids => ids.SequenceEqual(new long[] { 1 })),
-                CancellationToken.None))
+        repository.Setup(r => r.SaveAsync(It.Is<RankingSnapshot>(snapshot => Matches(snapshot, fetchedAt)), CancellationToken.None))
             .ThrowsAsync(failure);
 
         var worker = new SnapshotWorker(new Mock<ServiceBusClient>().Object,
@@ -87,9 +93,7 @@ public sealed class SnapshotWorkerTests
 
         // Assert
         Assert.Same(failure, error);
-        repository.Verify(r => r.SaveAsync(fetchedAt, storiesJson,
-            It.Is<long[]>(ids => ids.SequenceEqual(new long[] { 1 })),
-            CancellationToken.None), Times.Once);
+        repository.Verify(r => r.SaveAsync(It.Is<RankingSnapshot>(snapshot => Matches(snapshot, fetchedAt)), CancellationToken.None), Times.Once);
         receiver.Verify(r => r.CompleteMessageAsync(
             It.IsAny<ServiceBusReceivedMessage>(), It.IsAny<CancellationToken>()), Times.Never);
     }
