@@ -44,7 +44,7 @@ var postgresConnection = builder.Configuration.GetConnectionString("Postgres");
 if (!string.IsNullOrWhiteSpace(postgresConnection))
 {
     builder.Services.AddDbContextFactory<HackerNewsDbContext>(options => options.UseNpgsql(postgresConnection));
-    builder.Services.AddSingleton<IRankingReadRepository, PostgresRankingReadRepository>();
+    builder.Services.AddSingleton<IRankingRepository, RankingRepository>();
     builder.Services.AddSingleton<IPostgresSnapshotStore, PostgresSnapshotStore>();
 }
 var busConnection = builder.Configuration.GetConnectionString("ServiceBus");
