@@ -255,44 +255,14 @@ ASP.NET Core environment variables can override these settings using double unde
 
 ### Project structure
 
-```text
-src/
-  HackerNewsBestStories.Api/
-  HackerNewsBestStories.Worker/
-  HackerNewsBestStories.Data/
-    Entities/
-      StoryEntity.cs
-      RankingMetadataEntity.cs
-    Configurations/
-      StoryConfiguration.cs
-      RankingMetadataConfiguration.cs
-    Repositories/
-      IRankingRepository.cs
-      RankingRepository.cs
-      RankingSnapshot.cs
-    Migrations/
-      20261202010000_InitialRanking.cs
-      HackerNewsDbContextModelSnapshot.cs
-    HackerNewsDbContext.cs
-tests/
-  HackerNewsBestStories.Tests/
-```
+| Project | Responsibility |
+| --- | --- |
+| API | HTTP endpoints, ranking retrieval, distributed cache and message publication. |
+| Worker | Background message consumption and ranking persistence. |
+| Data | Shared EF Core entities, DbContext, repository and migrations. |
+| Tests | Unit and HTTP authentication tests. |
 
-The API and Worker reference Data, which has no dependency on either executable project. Both use the same `IRankingRepository` with `ReadAsync` and `SaveAsync`. The API retains its snapshot adapter to map database entities to API models and preserve cache contracts. The Worker maps the Service Bus message into a typed `RankingSnapshot`.
-
-```mermaid
-flowchart TD
-    A[API snapshot adapter] -->|ReadAsync| R[IRankingRepository]
-    W[Worker] -->|SaveAsync| R
-    subgraph DATA[HackerNewsBestStories.Data]
-        R --> RR[RankingRepository]
-        RR --> F[IDbContextFactory]
-        F --> C[HackerNewsDbContext]
-    end
-    C --> P[(PostgreSQL)]
-```
-
-The provider is Npgsql.EntityFrameworkCore.PostgreSQL 8.0.11. Each repository operation creates and disposes its own DbContext through IDbContextFactory; no DbContext is shared between concurrent operations. Read queries use AsNoTracking, LINQ ordering and RepeatableRead to keep metadata and stories consistent. Writes use Serializable transactions, tracked entities and SaveChangesAsync. Equal or older timestamps are ignored; conflicting transactions fail without acknowledging the message. Redis and Service Bus continue to use their respective SDKs.
+API and Worker depend on Data through the shared repository. Reads use RepeatableRead transactions; writes use Serializable transactions and ignore older or duplicate snapshots. Each operation uses its own DbContext.
 
 ### PostgreSQL connection string
 
