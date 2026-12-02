@@ -291,17 +291,15 @@ The Worker runs Database.MigrateAsync() before it starts consuming Service Bus m
 
 Do not remove the PostgreSQL volume or PVC merely to apply a migration. The existing connection string key remains ConnectionStrings__Postgres. No EF CLI installation is required to run the included migration.
 
-## Getting started (local development)
+## Getting started
 
-The API serves the ranking from Cache, Local persistence or External provider.
-Successful refreshes publish the full ranking to Service Bus; the worker commits
-the relational stories and ranking_metadata tables before acknowledging messages.
+Run from the repository root in PowerShell. Requirements: .NET 8 SDK, Docker Desktop, and (for Kubernetes) kubectl and Helm. Stop if a step fails.
 
 ### Docker Compose
 
-Run commands from the repository root in PowerShell. Copy .env.example to .env only if it does not already exist. Set PostgreSQL credentials and a strong, dedicated MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit .env or share logs containing passwords.
+**1. Configure:** copy .env.example to .env if absent. Set POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB and a strong MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit credentials.
 
-#### 1. Validate and build
+**2. Validate and build:**
 
 ```powershell
 Test-Path .env
@@ -310,19 +308,13 @@ dotnet test
 docker compose build
 ```
 
-Expected: .env exists, Compose configuration is valid, 26 tests pass and both application images build. Run these steps separately and stop if any fails; no automatic CI/CD test gate is currently assumed for this local workflow.
-
-#### 2. Start the infrastructure
-
-For an upgrade, back up PostgreSQL and stop the existing Worker before starting the updated version. Skip the stop command on a fresh deployment.
+**3. Start:** back up PostgreSQL before upgrades; skip the stop command on fresh deployments.
 
 ```powershell
 docker compose stop worker
 docker compose up -d --no-build
 docker compose ps -a
 ```
-
-The -d flag runs services in the background. --no-build reuses the images built above. The first run may download large infrastructure images. Six services should eventually be running: API, Worker, PostgreSQL, Redis, SQL Server and Service Bus. Container status Up does not by itself prove application readiness.
 
 ```powershell
 docker compose logs --tail=80 servicebus
@@ -332,20 +324,18 @@ docker compose exec redis redis-cli ping
 curl.exe -i http://localhost:8081/health/ready
 ```
 
-Expected: Service Bus reports "Emulator Service is Successfully Up!" and creates story-snapshots; Redis returns PONG. The API health endpoint returns HTTP 200 (it is not a dependency readiness check). Initial Worker ConnectionRefused or MessagingEntityNotFound errors can occur while Service Bus initializes; check that errors stop once the queue exists. The SDK retries connections. Follow logs with docker compose logs -f; Ctrl+C stops log following, not the detached services.
+Expect six running services and successful creation of story-snapshots. First-run image downloads may take several minutes.
 
-#### 3. Verify EF Core migrations
-
-The following commands run psql inside the PostgreSQL container using the configured database credentials. The backslash in the psql meta-command must survive the shell. List the tables:
+**4. Check migrations:**
 
 ```powershell
 docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \\dt'
 docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM \\\"__EFMigrationsHistory\\\";\"'
 ```
 
-Expected tables: stories, ranking_metadata and __EFMigrationsHistory. Expected migration ID: 20261202010000_InitialRanking. This migration and its history entry were confirmed during the local Compose deployment. Empty ranking tables are normal before the first successful refresh.
+Expect three tables and migration 20261202010000_InitialRanking.
 
-#### 4. Verify the complete data flow
+**5. Test persistence:**
 
 ```powershell
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
@@ -355,9 +345,9 @@ docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
-Expected on a cold start with both stores empty and a successful upstream refresh: HTTP 200, X-Data-Origin: External, then Cache on a subsequent request. Wait for asynchronous persistence before querying PostgreSQL. Metadata should contain the original fetched timestamp and the story count should match the full persisted ranking (up to 500), not just the requested ten. HTTP 200 alone does not establish that the message was persisted.
+Wait for asynchronous persistence before checking rows. Expect the full ranking (up to 500), not just ten stories.
 
-To verify EF Core reads, only after confirming a fresh, nonempty persisted ranking, remove the specific Redis snapshot key in this disposable local test environment. This deliberately invalidates that cached ranking; do not use FLUSHALL or delete the PostgreSQL volume.
+**6. Test cache recovery:** only against a fresh persisted ranking in this local test environment.
 
 ```powershell
 docker compose exec redis redis-cli DEL 'hackernews:{best}:snapshot'
@@ -365,40 +355,11 @@ curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
-Expected: Local on recovery, then Cache after Redis hydration, with the original fetched timestamp. A failed upstream request prevents cold-start end-to-end validation; do not report the persistence path as passed without checking actual rows.
-
-#### Troubleshooting Service Bus Emulator
-
-| Symptom | Action |
-| --- | --- |
-| EULA not accepted | Review license terms and set ACCEPT_EULA=Y if accepted. |
-| SQL Server login failure | Ensure MSSQL_SA_PASSWORD is strong and identical for both SQL Server and the emulator. |
-| TTL exceeds one hour | Config.json uses DefaultMessageTimeToLive=PT1H. |
-| Duplicate detection window exceeds five minutes | Config.json uses DuplicateDetectionHistoryTimeWindow=PT5M, even with RequiresDuplicateDetection=false. |
-| Worker cannot connect during startup | Inspect recent logs after the emulator has created the queue. |
-| Emulator terminates with exit 139 | Inspect the preceding exception; the exit code alone is not a diagnosis. |
-
-The local queue config is infra/servicebus/Config.json; Kubernetes uses the matching ConfigMap in k8s/servicebus.yaml. The lock duration is one minute and maximum delivery count is ten. The emulator may log its SQL password in plaintext; redact logs and rotate exposed credentials. It can recreate its internal SQL databases on startup; do not assume queued messages survive a restart.
-
-After correcting only the queue configuration, recreate only Service Bus:
-
-```powershell
-docker compose up -d --force-recreate --no-deps --no-build servicebus
-```
-
-If changing SQL Server credentials in this disposable environment, recreation of SQL Server and Service Bus loses their internal state (SQL Server has no configured persistent volume). It does not remove PostgreSQL's named volume. Do not remove volumes to fix unrelated broker errors.
-
-To stop the local environment without deleting containers or PostgreSQL data:
-
-```powershell
-docker compose stop
-```
+Expect Local, then Cache. Stop with docker compose down (without -v to retain PostgreSQL data).
 
 ### Kubernetes (Docker Desktop kind)
 
-Prerequisites: Docker Desktop with a running kind-based Kubernetes cluster, kubectl, Helm and the .NET 8 SDK. Run the commands from the repository root in PowerShell. This walkthrough was validated on the single-node desktop-control-plane cluster.
-
-#### 1. Prepare the cluster and images
+**1. Build and import images:**
 
 ```powershell
 kubectl get nodes
@@ -411,9 +372,7 @@ docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2
 docker exec desktop-control-plane ctr -n k8s.io images ls | Select-String "epapagno"
 ```
 
-Stopping Compose is recommended when running both environments on a resource-constrained machine. Do not add -v: preserve its PostgreSQL volume. Compose and Kubernetes have independent databases. The k8s.io namespace above belongs to containerd, not to the Kubernetes API. The manifests use local application images with imagePullPolicy: Never. Import these images into every eligible node if using a multi-node cluster.
-
-#### 2. Create the namespace and Secrets
+**2. Create namespace and Secrets:** replace placeholders; use matching database credentials. Accept licenses before setting ACCEPT_EULA=Y. Skip Secret creation if already configured.
 
 ```powershell
 kubectl apply -f k8s/namespace.yaml
@@ -422,18 +381,12 @@ kubectl create secret generic epapagno-application-secret --from-literal='Connec
 kubectl create secret generic epapagno-emulator-secret --from-literal=ACCEPT_EULA=Y --from-literal=MSSQL_SA_PASSWORD='<strong-dedicated-password>' -n epapagno-hackernews
 ```
 
-Replace all placeholders with your own credentials. Kubernetes credentials may differ from Compose credentials, but the application connection string must match the PostgreSQL Secret. Use ACCEPT_EULA=Y only after accepting the applicable license terms. Do not commit credentials or paste secrets into shared logs. On existing installations, reuse the existing Secrets or deliberately manage credential rotation; the create commands are for a fresh namespace.
-
-#### 3. Deploy the application
-
-For an upgrade, back up PostgreSQL and stop the old Worker before applying migrations. Skip these two commands on a fresh deployment:
+**3. Deploy:** for upgrades, back up PostgreSQL, scale the old Worker to zero and wait for its Pod to terminate. Avoid overlapping migration-running Workers in EF Core 8. Skip the following commands for fresh installations.
 
 ```powershell
 kubectl scale deployment/epapagno-persistence-worker --replicas=0 -n epapagno-hackernews
 kubectl wait --for=delete pod -l app=epapagno-persistence-worker -n epapagno-hackernews --timeout=120s
 ```
-
-The manifests restore one Worker replica. The current Worker Deployment uses the default rolling-update strategy; do not allow overlapping migration-running Workers during upgrades (EF Core 8). Use a new image tag and update the manifests for subsequent releases, or recreate existing Pods when reusing local image tags.
 
 ```powershell
 kubectl apply -f k8s/ -n epapagno-hackernews
@@ -441,7 +394,7 @@ kubectl get pods,svc,pvc -n epapagno-hackernews
 kubectl get pods -n epapagno-hackernews -o wide
 ```
 
-Expect seven Pods: two API replicas and one each for the Worker, PostgreSQL, Redis, SQL Server and Service Bus. The first deployment may take several minutes while Kubernetes pulls infrastructure images. Investigate prolonged startup with:
+Expect seven Pods, including two API replicas. Use fresh image tags for releases.
 
 ```powershell
 kubectl get events -n epapagno-hackernews --sort-by=.lastTimestamp
@@ -449,20 +402,14 @@ kubectl logs deployment/epapagno-servicebus -n epapagno-hackernews --tail=80
 kubectl logs deployment/epapagno-persistence-worker -n epapagno-hackernews --since=2m
 ```
 
-Service Bus should report successful startup and creation of story-snapshots. Temporary Worker connection errors and startup restarts were observed while dependencies were initializing; the Worker recovered once dependencies were available. Check recent logs and readiness instead of assuming Running alone proves functionality. The emulator configuration uses TTL PT1H and duplicate detection history PT5M, as in Compose.
-
-#### 4. Verify EF Core migrations
+**4. Verify migrations:**
 
 ```powershell
 kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \\dt'
 kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM \\\"__EFMigrationsHistory\\\";\"'
 ```
 
-Expect stories, ranking_metadata and __EFMigrationsHistory, with migration ID 20261202010000_InitialRanking. The Worker applies the migration automatically. The PostgreSQL PVC is independent of the Compose volume.
-
-#### 5. Install the Traefik Ingress Controller
-
-The application Ingress requires a controller and does not install one itself. If the matching controller is not already present, install Traefik in a separate infrastructure namespace:
+**5. Install Traefik:** skip installation if the matching controller already exists.
 
 ```powershell
 helm list -A
@@ -473,54 +420,33 @@ kubectl get pods,svc -n epapagno-infrastructure
 kubectl get ingress -n epapagno-hackernews
 ```
 
-The tested installation ran Traefik v3.8.0. The Helm chart version was not recorded; this command uses the available chart rather than pinning a specific release. For reproducible deployments, record and pin the chart version after verifying its schema. Use service.spec.type=LoadBalancer for the tested chart; the older service.type key failed schema validation. If Traefik is already installed, inspect its release and IngressClass rather than installing a duplicate.
+Tested with Traefik v3.8.0; chart version was not recorded. Pin a verified chart version for reproducible deployments. The tested chart uses service.spec.type. Expect Traefik Ready 1/1.
 
-Wait for the Traefik Pod to be Ready (1/1). If startup probes fail, inspect events and previous container logs:
-
-```powershell
-kubectl get events -n epapagno-infrastructure --sort-by=.lastTimestamp
-kubectl logs deployment/epapagno-traefik -n epapagno-infrastructure --previous --tail=80
-```
-
-Initial probe failures recovered in the tested environment without changing the probes. The LoadBalancer must be accessible from Windows on port 80.
-
-#### 6. Configure the local hostname
-
-The application manifest k8s/ingress.yaml matches host epapagno-hackernews.local, path prefix /api/stories and IngressClass epapagno-traefik.
-
-Open the Windows hosts file from an elevated PowerShell session:
+**6. Configure hostname:** open the Windows hosts file as administrator:
 
 ```powershell
 notepad C:\Windows\System32\drivers\etc\hosts
 ```
 
-Add this entry for the local Docker Desktop LoadBalancer:
+Add:
 
 ```text
 127.0.0.1 epapagno-hackernews.local
 ```
-
-This is local hostname resolution, not public DNS. Traffic flows through Traefik, the application Ingress and the API ClusterIP Service to the API Pods. No application Pod restart is needed for Ingress rule changes.
 
 ```powershell
 kubectl apply -f k8s/ingress.yaml -n epapagno-hackernews
 curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
 ```
 
-Expect HTTP 200 after a successful refresh. The first request against empty stores can take significantly longer than subsequent cached requests.
-
-#### 7. Validate persistence and cache recovery
-
-After a successful upstream refresh, allow asynchronous persistence to finish, then inspect PostgreSQL:
+**7. Verify persistence:**
 
 ```powershell
 kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT count(*) FROM stories;\"'
 kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM ranking_metadata;\"'
 ```
 
-In the manual validation, 200 stories were persisted even though the request asked for ten. The ranking size depends on the provider, up to 500.
-
-Only in the local test environment, after confirming a fresh persisted ranking, invalidate the specific Redis key and repeat the request twice:
+**8. Verify cache recovery:** only after confirming a fresh persisted ranking.
 
 ```powershell
 kubectl exec deployment/epapagno-redis -n epapagno-hackernews -- redis-cli DEL 'hackernews:{best}:snapshot'
@@ -528,11 +454,31 @@ curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
 curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
 ```
 
-Expect X-Data-Origin: Local, followed by Cache once Redis is hydrated. This validates EF Core reads and shared-cache recovery with two API replicas deployed. It does not by itself prove which replica served each request or validate concurrent refresh coordination.
+Expect Local, then Cache.
+
+### Troubleshooting
+
+| Symptom | Action |
+| --- | --- |
+| Service Bus EULA error | Review terms; set ACCEPT_EULA=Y if accepted. |
+| SQL Server login failure | Check shared MSSQL_SA_PASSWORD. |
+| Emulator queue configuration error | TTL PT1H, duplicate history PT5M, in infra/servicebus/Config.json and k8s/servicebus.yaml. |
+| Worker startup connection errors | Check recent logs after queue creation; SDK retries. |
+| Pods stuck creating | Inspect kubectl describe pod and events; large images may still be downloading. |
+| Traefik probe failures | Inspect infrastructure events and previous Traefik container logs. |
+| HTTP 503 | Check upstream connectivity and API logs. |
+
+After correcting the Compose queue configuration, recreate only Service Bus:
+
+```powershell
+docker compose up -d --force-recreate --no-deps --no-build servicebus
+```
+
+Do not delete PostgreSQL volumes or PVCs to resolve broker failures. Emulator SQL databases may be recreated on startup; redact credentials in logs.
 
 ### Swagger
 
-Swagger UI is enabled in the Development environment only. Set ASPNETCORE_ENVIRONMENT=Development for the API and open /swagger on its exposed HTTP port. The current Kubernetes Ingress only routes /api/stories; accessing Swagger through that Ingress requires an additional route or a temporary Service port-forward.
+Enabled only in Development. Use /swagger on the API port. Kubernetes Ingress routes only /api/stories; use a temporary Service port-forward for Swagger.
 
 ## Testing
 
