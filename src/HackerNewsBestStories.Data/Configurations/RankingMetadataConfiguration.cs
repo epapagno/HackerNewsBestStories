@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace HackerNewsBestStories.Data.Configurations;
 
-public sealed class RankingMetadataConfiguration : IEntityTypeConfiguration<RankingMetadataEntity>
+public class RankingMetadataConfiguration : IEntityTypeConfiguration<RankingMetadataEntity>
 {
     public void Configure(EntityTypeBuilder<RankingMetadataEntity> builder)
     {
