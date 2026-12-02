@@ -482,45 +482,13 @@ Enabled only in Development. Use /swagger on the API port. Kubernetes Ingress ro
 
 ## Testing
 
-With the .NET 8 SDK installed:
+Run with the .NET 8 SDK:
 
 ```powershell
-dotnet restore
-dotnet build
 dotnet test
 ```
 
-The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository. Manual integration validation confirmed migrations, ranking writes and reads, and cache recovery in both Docker Compose and Kubernetes. Concurrent PostgreSQL writes, duplicate/older message handling against real PostgreSQL and adoption of a pre-existing schema remain unverified.
-
-### Manual integration results
-
-The following results were reported during the local deployment walkthrough:
-
-| Check | Docker Compose | Kubernetes |
-| --- | --- | --- |
-| Application images build | Passed | Passed |
-| Infrastructure and application startup | Passed | Passed (seven application Pods) |
-| Initial EF Core migration and history entry | Passed | Passed |
-| Successful Hacker News retrieval | Passed | Passed |
-| Asynchronous persistence via Service Bus and Worker | Passed (200 stories) | Passed (200 stories) |
-| Redis cache response | Passed | Passed |
-| EF Core read after Redis snapshot deletion (Local) | Passed | Passed |
-| Redis rehydration (next response: Cache) | Passed | Passed |
-| Traefik access via epapagno-hackernews.local | Not applicable | Passed |
-
-All 26 unit tests also passed. Cold requests were noticeably slower than cached requests; no formal performance benchmark was conducted. Startup ordering, production readiness, concurrent replica behavior and failure scenarios are separate from these functional checks.
-
-### Distributed validation checklist
-
-- Empty stores: External response, then Cache on subsequent requests.
-- Verify both Docker images build, Worker startup migrations succeed, and __EFMigrationsHistory contains the initial migration.
-- Verify Worker logs and relational rows in PostgreSQL after a successful refresh.
-- Delete the Redis snapshot in a test environment and verify Local recovery.
-- Verify stale responses preserve the original retrieval timestamp.
-- Verify older or duplicate messages cannot replace a newer ranking (manual integration check; not covered by the current unit tests).
-- Verify concurrent replicas coordinate refreshes and upstream failures preserve existing data.
-- Verify HTTP 503 when no usable data exists and refresh fails.
-- Verify response headers in Swagger.
+Tests use xUnit and Moq and cover caching, fallback, refresh concurrency, retries, cancellation and Worker acknowledgment ordering. For real infrastructure checks, follow the deployment validation steps above.
 
 ## Known limitations
 
@@ -529,5 +497,5 @@ All 26 unit tests also passed. Cold requests were noticeably slower than cached 
 - When Redis is unreachable, a PostgreSQL hit is returned without scheduling a refresh; otherwise the legacy in-process cache is used.
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
-- The main persistence and cache recovery flow was manually validated in Compose and Kubernetes. Real PostgreSQL concurrent writes, duplicate/older messages, existing-schema adoption and comprehensive distributed failure tests remain pending. No production throughput claims are made.
+- Unit tests do not replace integration tests for PostgreSQL concurrency, duplicate/older messages, existing-schema adoption and distributed failure scenarios.
 - Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.
