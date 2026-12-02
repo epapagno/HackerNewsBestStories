@@ -296,29 +296,100 @@ the relational stories and ranking_metadata tables before acknowledging messages
 
 ### Docker Compose
 
-Copy .env.example to .env, supply PostgreSQL credentials and a strong SQL Server
-password, and accept the emulator and SQL Server license terms before setting
-ACCEPT_EULA=Y. For an existing installation, back up PostgreSQL before upgrading. Stop the old Worker first, then rebuild both images and start one Worker:
+Run commands from the repository root in PowerShell. Copy .env.example to .env only if it does not already exist. Set PostgreSQL credentials and a strong, dedicated MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit .env or share logs containing passwords.
+
+#### 1. Validate and build
 
 ```powershell
+Test-Path .env
 docker compose config --quiet
+dotnet test
+docker compose build
+```
+
+Expected: .env exists, Compose configuration is valid, 26 tests pass and both application images build. Run these steps separately and stop if any fails; no automatic CI/CD test gate is currently assumed for this local workflow.
+
+#### 2. Start the infrastructure
+
+For an upgrade, back up PostgreSQL and stop the existing Worker before starting the updated version. Skip the stop command on a fresh deployment.
+
+```powershell
 docker compose stop worker
-docker compose up --build -d
-docker compose ps
-docker compose logs --tail=100 worker
+docker compose up -d --no-build
+docker compose ps -a
+```
+
+The -d flag runs services in the background. --no-build reuses the images built above. The first run may download large infrastructure images. Six services should eventually be running: API, Worker, PostgreSQL, Redis, SQL Server and Service Bus. Container status Up does not by itself prove application readiness.
+
+```powershell
+docker compose logs --tail=80 servicebus
+docker compose logs --tail=80 worker
+docker compose logs --since=2m worker
+docker compose exec redis redis-cli ping
+curl.exe -i http://localhost:8081/health/ready
+```
+
+Expected: Service Bus reports "Emulator Service is Successfully Up!" and creates story-snapshots; Redis returns PONG. The API health endpoint returns HTTP 200 (it is not a dependency readiness check). Initial Worker ConnectionRefused or MessagingEntityNotFound errors can occur while Service Bus initializes; check that errors stop once the queue exists. The SDK retries connections. Follow logs with docker compose logs -f; Ctrl+C stops log following, not the detached services.
+
+#### 3. Verify EF Core migrations
+
+The following commands run psql inside the PostgreSQL container using the configured database credentials. The backslash in the psql meta-command must survive the shell. List the tables:
+
+```powershell
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \\dt'
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM \\\"__EFMigrationsHistory\\\";\"'
+```
+
+Expected tables: stories, ranking_metadata and __EFMigrationsHistory. Expected migration ID: 20261202010000_InitialRanking. This migration and its history entry were confirmed during the local Compose deployment. Empty ranking tables are normal before the first successful refresh.
+
+#### 4. Verify the complete data flow
+
+```powershell
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+docker compose logs --since=2m worker
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM ranking_metadata;\"'
+docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT count(*) FROM stories;\"'
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
-Check that the Worker remains running and that its logs show no migration failure. Inspect the migration history and table state using the credentials already configured inside the PostgreSQL container (PowerShell-compatible commands):
+Expected on a cold start with both stores empty and a successful upstream refresh: HTTP 200, X-Data-Origin: External, then Cache on a subsequent request. Wait for asynchronous persistence before querying PostgreSQL. Metadata should contain the original fetched timestamp and the story count should match the full persisted ranking (up to 500), not just the requested ten. HTTP 200 alone does not establish that the message was persisted.
+
+To verify EF Core reads, only after confirming a fresh, nonempty persisted ranking, remove the specific Redis snapshot key in this disposable local test environment. This deliberately invalidates that cached ranking; do not use FLUSHALL or delete the PostgreSQL volume.
 
 ```powershell
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\\dt"'
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM \\"__EFMigrationsHistory\\";"'
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM ranking_metadata;"'
-docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM stories;"'
+docker compose exec redis redis-cli DEL 'hackernews:{best}:snapshot'
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
-The expected migration ID is 20261202010000_InitialRanking. Empty ranking tables are normal until a successful upstream refresh has been consumed by the Worker.
+Expected: Local on recovery, then Cache after Redis hydration, with the original fetched timestamp. A failed upstream request prevents cold-start end-to-end validation; do not report the persistence path as passed without checking actual rows.
+
+#### Troubleshooting Service Bus Emulator
+
+| Symptom | Action |
+| --- | --- |
+| EULA not accepted | Review license terms and set ACCEPT_EULA=Y if accepted. |
+| SQL Server login failure | Ensure MSSQL_SA_PASSWORD is strong and identical for both SQL Server and the emulator. |
+| TTL exceeds one hour | Config.json uses DefaultMessageTimeToLive=PT1H. |
+| Duplicate detection window exceeds five minutes | Config.json uses DuplicateDetectionHistoryTimeWindow=PT5M, even with RequiresDuplicateDetection=false. |
+| Worker cannot connect during startup | Inspect recent logs after the emulator has created the queue. |
+| Emulator terminates with exit 139 | Inspect the preceding exception; the exit code alone is not a diagnosis. |
+
+The local queue config is infra/servicebus/Config.json; Kubernetes uses the matching ConfigMap in k8s/servicebus.yaml. The lock duration is one minute and maximum delivery count is ten. The emulator may log its SQL password in plaintext; redact logs and rotate exposed credentials. It can recreate its internal SQL databases on startup; do not assume queued messages survive a restart.
+
+After correcting only the queue configuration, recreate only Service Bus:
+
+```powershell
+docker compose up -d --force-recreate --no-deps --no-build servicebus
+```
+
+If changing SQL Server credentials in this disposable environment, recreation of SQL Server and Service Bus loses their internal state (SQL Server has no configured persistent volume). It does not remove PostgreSQL's named volume. Do not remove volumes to fix unrelated broker errors.
+
+To stop the local environment without deleting containers or PostgreSQL data:
+
+```powershell
+docker compose stop
+```
 
 ### Kubernetes (Docker Desktop kind)
 
@@ -376,7 +447,7 @@ dotnet build
 dotnet test
 ```
 
-The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository; PostgreSQL migration, SQL translation, transaction isolation and deployment integration remain to be verified.
+The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository; the initial PostgreSQL migration and both Docker image builds have been verified locally. Real ranking writes, reads, transaction isolation, existing-schema adoption and Kubernetes integration remain to be verified.
 
 ### Distributed validation checklist
 
@@ -397,4 +468,5 @@ The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, 
 - When Redis is unreachable, a PostgreSQL hit is returned without scheduling a refresh; otherwise the legacy in-process cache is used.
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
-- Distributed integration tests and deployment validation remain pending. No production throughput claims are made.
+- Local Compose startup and initial EF migration were confirmed. Full persistence/recovery, concurrency integration and Kubernetes deployment validation remain pending. No production throughput claims are made.
+- Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.
