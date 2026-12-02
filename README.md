@@ -210,30 +210,14 @@ ASP.NET Core environment variables can override these settings using double unde
 
 ### Project structure
 
-```text
-src/
-  HackerNewsBestStories.Api/
-  HackerNewsBestStories.Worker/
-  HackerNewsBestStories.Data/
-    Entities/
-      StoryEntity.cs
-      RankingMetadataEntity.cs
-    Configurations/
-      StoryConfiguration.cs
-      RankingMetadataConfiguration.cs
-    Repositories/
-      IRankingRepository.cs
-      RankingRepository.cs
-      RankingSnapshot.cs
-    Migrations/
-      20261202010000_InitialRanking.cs
-      HackerNewsDbContextModelSnapshot.cs
-    HackerNewsDbContext.cs
-tests/
-  HackerNewsBestStories.Tests/
-```
+| Project | Responsibility |
+| --- | --- |
+| HackerNewsBestStories.Api | REST endpoints, authentication (planned), ranking retrieval and cache orchestration. |
+| HackerNewsBestStories.Worker | Service Bus message consumption and asynchronous persistence. |
+| HackerNewsBestStories.Data | Shared EF Core entities, repository, database context and migrations. |
+| HackerNewsBestStories.Tests | Automated tests. |
 
-The API and Worker reference Data, which has no dependency on either executable project. Both use the same `IRankingRepository` with `ReadAsync` and `SaveAsync`. The API retains its snapshot adapter to map database entities to API models and preserve cache contracts. The Worker maps the Service Bus message into a typed `RankingSnapshot`.
+The API and Worker depend on Data, not on each other.
 
 ```mermaid
 flowchart TD
