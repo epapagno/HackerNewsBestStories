@@ -4,7 +4,7 @@ using Microsoft.EntityFrameworkCore.Metadata.Builders;
 
 namespace HackerNewsBestStories.Data.Configurations;
 
-public sealed class StoryConfiguration : IEntityTypeConfiguration<StoryEntity>
+public class StoryConfiguration : IEntityTypeConfiguration<StoryEntity>
 {
     public void Configure(EntityTypeBuilder<StoryEntity> builder)
     {
