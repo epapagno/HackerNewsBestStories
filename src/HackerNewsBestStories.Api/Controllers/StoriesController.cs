@@ -2,11 +2,14 @@ using HackerNewsBestStories.Api.Models;
 using HackerNewsBestStories.Api.Options;
 using HackerNewsBestStories.Api.Services;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Authorization;
+using HackerNewsBestStories.Api.Security;
 using Microsoft.Extensions.Options;
 
 namespace HackerNewsBestStories.Api.Controllers;
 
 [ApiController]
+[Authorize(Policy = RankingAuthentication.ReadPolicy)]
 [Route("api/stories")]
 public sealed class StoriesController : ControllerBase
 {
@@ -24,6 +27,8 @@ public sealed class StoriesController : ControllerBase
     [HttpGet("best")]
     [ProducesResponseType(typeof(IReadOnlyList<StoryResponse>), StatusCodes.Status200OK)]
     [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status401Unauthorized)]
+    [ProducesResponseType(StatusCodes.Status403Forbidden)]
     [ProducesResponseType(StatusCodes.Status503ServiceUnavailable)]
     public async Task<ActionResult<IReadOnlyList<StoryResponse>>> GetBestStories(
         [FromQuery] int qtyStories,
