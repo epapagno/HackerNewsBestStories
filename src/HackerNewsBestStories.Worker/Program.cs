@@ -13,4 +13,12 @@ var postgresConnection = builder.Configuration.GetConnectionString("Postgres")
 builder.Services.AddDbContextFactory<HackerNewsDbContext>(options => options.UseNpgsql(postgresConnection));
 builder.Services.AddSingleton<IRankingRepository, RankingRepository>();
 builder.Services.AddHostedService<SnapshotWorker>();
-await builder.Build().RunAsync();
+using var host = builder.Build();
+// Run schema migrations once before starting the message consumer.
+// Deploy a single migration-running Worker instance (EF Core 8).
+var factory = host.Services.GetRequiredService<IDbContextFactory<HackerNewsDbContext>>();
+await using (var context = await factory.CreateDbContextAsync())
+{
+    await context.Database.MigrateAsync();
+}
+await host.RunAsync();
