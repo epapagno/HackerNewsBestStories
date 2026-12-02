@@ -4,7 +4,7 @@ using HackerNewsBestStories.Data.Repositories;
 namespace HackerNewsBestStories.Api.Services;
 
 public sealed class PostgresSnapshotStore(
-    IRankingReadRepository repository,
+    IRankingRepository repository,
     ILogger<PostgresSnapshotStore> logger) : IPostgresSnapshotStore
 {
     public async Task<StorySnapshot?> ReadAsync(CancellationToken cancellationToken)
