@@ -1,6 +1,6 @@
 namespace HackerNewsBestStories.Data.Entities;
 
-public sealed class StoryEntity
+public class StoryEntity
 {
     public long Id { get; set; }
     public string Title { get; set; } = string.Empty;
