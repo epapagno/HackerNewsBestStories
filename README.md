@@ -1,6 +1,6 @@
 # Hacker News Best Stories API
 
-ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence and local Docker Compose / Kubernetes deployment.
+ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence with Entity Framework Core 8 and PostgreSQL, and local Docker Compose / Kubernetes deployment.
 
 ## API contract
 
@@ -43,10 +43,10 @@ flowchart LR
     A --> D[[Data source selection]]
     D -->|Shared cache| R[(Redis)]
     D -->|External refresh| H[Hacker News API]
-    D -->|Persistent fallback| P[(PostgreSQL)]
+    D -->|Persistent fallback via EF Core| P[(PostgreSQL)]
     A -->|Publish refreshed snapshot| B[Service Bus emulator]
     B -->|Deliver message| W[Persistence Worker]
-    W -->|Transactional write| P
+    W -->|Transactional write via EF Core| P
     B -->|Internal dependency| S[(SQL Server)]
 ```
 
@@ -134,19 +134,19 @@ sequenceDiagram
     R-->>A: Accepted
     A->>B: Send complete ranking
     B-->>W: Deliver snapshot
-    W->>P: Begin transaction and acquire advisory lock
+    W->>P: Begin Serializable transaction via EF Core
     W->>P: Compare fetched_at
     alt Newer snapshot
-        W->>P: Upsert stories and metadata
-        W->>P: Delete stories outside ranking
+        W->>P: Add or update tracked stories and metadata
+        W->>P: Remove stories outside ranking and SaveChangesAsync
     else Older or duplicate snapshot
         Note over W,P: Keep existing ranking
     end
     W->>P: Commit transaction
-    W->>B: Complete message
+    W->>B: Complete message after successful commit
 ```
 
-If broker publication fails, the API logs the error and can still serve the Redis snapshot. Automatic replay of failed publications is not implemented.
+If persistence or commit fails, the Worker does not complete the message; normal Service Bus redelivery applies. If broker publication fails, the API logs the error and can still serve the Redis snapshot. Automatic replay of failed publications is not implemented.
 
 ### Kubernetes topology
 
@@ -181,6 +181,7 @@ The ingress controller and storage provisioner are cluster infrastructure; they 
 | --- | --- |
 | Redis | Shared ranking and token-owned refresh lease across API replicas |
 | PostgreSQL | Durable latest ranking, with transactional replacement and timestamp-based idempotency |
+| EF Core 8 | Shared relational data access using one repository, LINQ and migrations |
 | Service Bus emulator | Decouple persistence from HTTP reads without an Azure subscription |
 | Worker | Independent consumer; acknowledges messages only after database commit |
 | Demand-driven refresh | Avoid upstream traffic when no requests arrive |
@@ -202,6 +203,61 @@ Defaults from the API options and appsettings.json:
 
 ASP.NET Core environment variables can override these settings using double underscores. Distributed snapshots remain available after logical expiry. Bounded concurrency is not a requests-per-second quota.
 
+## Data access and EF Core migrations
+
+### Project structure
+
+```text
+src/
+  HackerNewsBestStories.Api/
+  HackerNewsBestStories.Worker/
+  HackerNewsBestStories.Data/
+    Entities/
+      StoryEntity.cs
+      RankingMetadataEntity.cs
+    Configurations/
+      StoryConfiguration.cs
+      RankingMetadataConfiguration.cs
+    Repositories/
+      IRankingRepository.cs
+      RankingRepository.cs
+      RankingSnapshot.cs
+    Migrations/
+      20261202010000_InitialRanking.cs
+      HackerNewsDbContextModelSnapshot.cs
+    HackerNewsDbContext.cs
+tests/
+  HackerNewsBestStories.Tests/
+```
+
+The API and Worker reference Data, which has no dependency on either executable project. Both use the same `IRankingRepository` with `ReadAsync` and `SaveAsync`. The API retains its snapshot adapter to map database entities to API models and preserve cache contracts. The Worker maps the Service Bus message into a typed `RankingSnapshot`.
+
+```mermaid
+flowchart TD
+    A[API snapshot adapter] -->|ReadAsync| R[IRankingRepository]
+    W[Worker] -->|SaveAsync| R
+    subgraph DATA[HackerNewsBestStories.Data]
+        R --> RR[RankingRepository]
+        RR --> F[IDbContextFactory]
+        F --> C[HackerNewsDbContext]
+    end
+    C --> P[(PostgreSQL)]
+```
+
+The provider is Npgsql.EntityFrameworkCore.PostgreSQL 8.0.11. Each repository operation creates and disposes its own DbContext through IDbContextFactory; no DbContext is shared between concurrent operations. Read queries use AsNoTracking, LINQ ordering and RepeatableRead to keep metadata and stories consistent. Writes use Serializable transactions, tracked entities and SaveChangesAsync. Equal or older timestamps are ignored; conflicting transactions fail without acknowledging the message. Redis and Service Bus continue to use their respective SDKs.
+
+### Initial migration and upgrade procedure
+
+The Worker runs Database.MigrateAsync() before it starts consuming Service Bus messages. The API does not run migrations.
+
+- On a fresh database, the initial migration creates stories and ranking_metadata.
+- On an existing database, it adopts the previous tables without dropping data, provided their schema matches the previous release. Back up the database and verify the schema before upgrading.
+- EF Core records the applied migration in __EFMigrationsHistory. The initial migration contains compatibility DDL (CREATE TABLE IF NOT EXISTS); runtime ranking reads and writes no longer contain handwritten SQL.
+- Automatic rollback of this initial adoption migration is intentionally unsupported. Restore a verified backup if a rollback is required.
+- Keep exactly one migration-running Worker and avoid overlapping Worker deployments (EF Core 8). PostgreSQL must be reachable and the configured database user must have schema creation/alteration permissions. A failed migration prevents the consumer from starting.
+
+Do not remove the PostgreSQL volume or PVC merely to apply a migration. The existing connection string key remains ConnectionStrings__Postgres. No EF CLI installation is required to run the included migration.
+
 ## Getting started (local development)
 
 The API serves the ranking from Cache, Local persistence or External provider.
@@ -212,14 +268,27 @@ the relational stories and ranking_metadata tables before acknowledging messages
 
 Copy .env.example to .env, supply PostgreSQL credentials and a strong SQL Server
 password, and accept the emulator and SQL Server license terms before setting
-ACCEPT_EULA=Y. Run:
+ACCEPT_EULA=Y. For an existing installation, back up PostgreSQL before upgrading. Stop the old Worker first, then rebuild both images and start one Worker:
 
 ```powershell
 docker compose config --quiet
+docker compose stop worker
 docker compose up --build -d
 docker compose ps
+docker compose logs --tail=100 worker
 curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
+
+Check that the Worker remains running and that its logs show no migration failure. Inspect the migration history and table state using the credentials already configured inside the PostgreSQL container (PowerShell-compatible commands):
+
+```powershell
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "\\dt"'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM \\"__EFMigrationsHistory\\";"'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT * FROM ranking_metadata;"'
+docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -c "SELECT count(*) FROM stories;"'
+```
+
+The expected migration ID is 20261202010000_InitialRanking. Empty ranking tables are normal until a successful upstream refresh has been consumed by the Worker.
 
 ### Kubernetes (Docker Desktop kind)
 
@@ -241,7 +310,14 @@ Do not commit real secrets.
 The PostgreSQL connection string must use Host=epapagno-postgres and match
 the PostgreSQL Secret. ACCEPT_EULA must be Y only after accepting the terms.
 
-Build and import both local images:
+Build and import both local images. On an existing deployment, back up PostgreSQL, then scale the old Worker to zero and wait for its Pod to terminate before applying the manifests. For a fresh deployment, skip the scale and wait commands.
+
+```powershell
+kubectl scale deployment/epapagno-persistence-worker --replicas=0 -n epapagno-hackernews
+kubectl wait --for=delete pod -l app=epapagno-persistence-worker -n epapagno-hackernews --timeout=120s
+```
+
+The manifests restore one Worker replica. The current Worker Deployment uses the default rolling-update strategy; do not allow overlapping migration-running Workers during upgrades.
 
 ```powershell
 docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
@@ -251,7 +327,10 @@ docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
 docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
 kubectl apply -n epapagno-hackernews -f k8s/
 kubectl get pods,svc,pvc -n epapagno-hackernews
+kubectl logs deployment/epapagno-persistence-worker -n epapagno-hackernews --tail=100
 ```
+
+Check the migration history and persisted rows in PostgreSQL before considering the upgrade successful. Use a fresh image tag and update the manifests for subsequent releases, or recreate existing Pods when reusing local image tags.
 
 ### Swagger
 
@@ -263,18 +342,20 @@ With the .NET 8 SDK installed:
 
 ```powershell
 dotnet restore
+dotnet build
 dotnet test
 ```
 
-Existing unit tests exercise the legacy in-process cache, concurrency, cancellation and refresh behavior using a controlled upstream and clock. Distributed integration coverage is still pending.
+The test suite uses xUnit and Moq: 22 logical scenarios and 26 test executions, covering the original service behavior, distributed cache and fallback, concurrency, retry cooldown, partial upstream failures, HTTP 503 and Worker acknowledgment ordering. The local build and all 26 tests passed after the EF Core refactor (reported by the repository owner). These unit tests do not execute the real EF Core repository; PostgreSQL migration, SQL translation, transaction isolation and deployment integration remain to be verified.
 
 ### Distributed validation checklist
 
 - Empty stores: External response, then Cache on subsequent requests.
-- Verify worker logs and relational rows in PostgreSQL.
+- Verify both Docker images build, Worker startup migrations succeed, and __EFMigrationsHistory contains the initial migration.
+- Verify Worker logs and relational rows in PostgreSQL after a successful refresh.
 - Delete the Redis snapshot in a test environment and verify Local recovery.
 - Verify stale responses preserve the original retrieval timestamp.
-- Verify older or duplicate messages cannot replace a newer ranking.
+- Verify older or duplicate messages cannot replace a newer ranking (manual integration check; not covered by the current unit tests).
 - Verify concurrent replicas coordinate refreshes and upstream failures preserve existing data.
 - Verify HTTP 503 when no usable data exists and refresh fails.
 - Verify response headers in Swagger.
@@ -287,11 +368,3 @@ Existing unit tests exercise the legacy in-process cache, concurrency, cancellat
 - Empty upstream rankings can replace existing data; this edge case needs review.
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
 - Distributed integration tests and deployment validation remain pending. No production throughput claims are made.
-
-## Database access (EF Core)
-
-The API and Worker share `HackerNewsBestStories.Data`, with one `IRankingRepository` / `RankingRepository` for reads and writes. A new DbContext is created per operation. The API retains its snapshot adapter so that its public response and cache contracts remain unchanged.
-
-The Worker applies EF Core migrations before starting the Service Bus consumer. Keep a single migration-running Worker instance and avoid overlapping Worker deployments while migrations are applied (EF Core 8). PostgreSQL must be reachable at startup; a failed migration prevents message consumption. The initial migration creates the original tables if absent and adopts an existing schema without dropping data. It assumes existing tables match the previous schema; back up and verify the schema before upgrading. Automatic rollback of this adoption migration is intentionally unsupported. All runtime ranking reads and writes use EF Core; only the initial schema adoption migration contains compatibility DDL.
-
-Reads use RepeatableRead for a consistent ranking and metadata. Writes use Serializable transactions and reject snapshots with timestamps no newer than the stored one. A conflicting transaction fails without acknowledging the Service Bus message, allowing normal redelivery. Real PostgreSQL concurrency and schema migration behavior need integration verification before production deployment.
