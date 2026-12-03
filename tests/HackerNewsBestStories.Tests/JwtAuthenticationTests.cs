@@ -85,7 +85,8 @@ public class JwtAuthenticationTests
             .ConfigureServices(services =>
             {
                 services.AddControllers().AddApplicationPart(typeof(StoriesController).Assembly);
-                services.Configure<HackerNewsOptions>(options => options.MaxRequestedStories = 500);
+                services.AddSingleton(Microsoft.Extensions.Options.Options.Create(
+                    new HackerNewsOptions { MaxRequestedStories = 500 }));
                 services.AddSingleton(service);
                 services.AddHealthChecks();
                 services.AddRankingAuthentication(configuration);
