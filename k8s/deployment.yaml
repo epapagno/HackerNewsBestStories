@@ -14,7 +14,7 @@ spec:
     spec:
       containers:
       - name: epapagno-hackernews-api
-        image: epapagno-hackernews-api:2.0
+        image: epapagno-hackernews-api:2.1
         imagePullPolicy: Never
         envFrom:
           - configMapRef:
