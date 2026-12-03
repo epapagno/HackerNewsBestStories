@@ -8,6 +8,7 @@ ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with di
 
 - Request between 1 and 500 stories; fewer may be returned if the provider supplies fewer.
 - Ranking: score descending, publication time descending, ID ascending.
+- HTTP 401 for missing/invalid JWT, HTTP 403 for insufficient scope.
 - HTTP 400 for invalid quantity; HTTP 503 when no usable snapshot can be obtained through the normal refresh path.
 - Response body remains a JSON array.
 
@@ -30,6 +31,50 @@ ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with di
 | X-Data-Origin | Cache, Local (PostgreSQL), or External (Hacker News) |
 | X-Data-Fetched-At | Original retrieval timestamp in UTC |
 | X-Data-Is-Stale | Whether the freshness interval has elapsed |
+
+## JWT Bearer authentication (local development)
+
+The stories endpoint requires a signed JWT with issuer dotnet-user-jwts, audience hackernews-api and scope stories:read. Invalid or missing tokens return HTTP 401; valid tokens without the required scope return HTTP 403. Health endpoints remain anonymous.
+
+1. Generate a development token on the host:
+
+```powershell
+dotnet user-jwts create --project src/HackerNewsBestStories.Api --issuer dotnet-user-jwts --audience hackernews-api --scope stories:read --valid-for 1h
+```
+
+Copy only the token into a local PowerShell variable:
+
+```powershell
+$token = '<access-token>'
+```
+
+2. Obtain the Base64 signing key from the project's user secrets without printing it:
+
+```powershell
+$keyLine = dotnet user-secrets list --project src/HackerNewsBestStories.Api | Where-Object { $_ -match '^Authentication:Schemes:Bearer:SigningKeys:\d+:Value = ' }
+$key = ($keyLine -split ' = ',2)[1]
+```
+
+Use a fresh development signing key if multiple issuers are present; do not share or commit tokens or keys. The CLI may update appsettings.Development.json with local issuer/audience settings; review git diff before committing.
+
+3. For Docker Compose, set JWT_SIGNING_KEY to the Base64 key in .env (or set $env:JWT_SIGNING_KEY = $key in the current PowerShell session). For Kubernetes, create the additional API-only Secret before applying manifests:
+
+```powershell
+kubectl create secret generic epapagno-jwt-secret --from-literal="JWT_SIGNING_KEY=$key" -n epapagno-hackernews
+```
+
+All API replicas must use the same key. The Worker does not receive it. For local .NET Development execution, the API reads the key directly from user secrets. Missing or invalid signing configuration prevents API startup.
+
+4. Test with and without a token:
+
+```powershell
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
+```
+
+Use http://epapagno-hackernews.local for Kubernetes. In Development Swagger, select Authorize and paste the JWT without the Bearer prefix.
+
+This is a local-only development authentication setup, not an OAuth server or user-login system. HTTP is for isolated local testing; production requires HTTPS and a trusted identity provider with asymmetric signing and key rotation. Do not distribute the symmetric signing key to consumers.
 
 ## Distributed architecture
 
@@ -215,7 +260,7 @@ ASP.NET Core environment variables can override these settings using double unde
 | API | HTTP endpoints, ranking retrieval, distributed cache and message publication. |
 | Worker | Background message consumption and ranking persistence. |
 | Data | Shared EF Core entities, DbContext, repository and migrations. |
-| Tests | Unit and service behavior tests. |
+| Tests | Unit and HTTP authentication tests. |
 
 API and Worker depend on Data through the shared repository. Reads use RepeatableRead transactions; writes use Serializable transactions and ignore older or duplicate snapshots. Each operation uses its own DbContext.
 
@@ -267,7 +312,7 @@ Run from the repository root in PowerShell. Requirements: .NET 8 SDK, Docker Des
 
 ### Docker Compose
 
-**1. Configure:** copy .env.example to .env if absent. Set POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB and a strong MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit credentials.
+**1. Configure:** generate a token and configure JWT_SIGNING_KEY as described above; copy .env.example to .env if absent. Set POSTGRES_USER, POSTGRES_PASSWORD, POSTGRES_DB and a strong MSSQL_SA_PASSWORD. Review the [emulator license](https://github.com/Azure/azure-service-bus-emulator-installer/blob/main/EMULATOR_EULA.txt) and SQL Server terms before setting ACCEPT_EULA=Y. Never commit credentials.
 
 **2. Validate and build:**
 
@@ -308,11 +353,11 @@ Expect three tables and migration 20261202010000_InitialRanking.
 **5. Test persistence:**
 
 ```powershell
-curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
 docker compose logs --since=2m worker
 docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT * FROM ranking_metadata;\"'
 docker compose exec postgres sh -c 'psql -U $POSTGRES_USER -d $POSTGRES_DB -c \"SELECT count(*) FROM stories;\"'
-curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
 Wait for asynchronous persistence before checking rows. Expect the full ranking (up to 500), not just ten stories.
@@ -321,8 +366,8 @@ Wait for asynchronous persistence before checking rows. Expect the full ranking 
 
 ```powershell
 docker compose exec redis redis-cli DEL 'hackernews:{best}:snapshot'
-curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
-curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
 Expect Local, then Cache. Stop with docker compose down (without -v to retain PostgreSQL data).
@@ -334,15 +379,15 @@ Expect Local, then Cache. Stop with docker compose down (without -v to retain Po
 ```powershell
 kubectl get nodes
 docker compose down
-docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
+docker build -t epapagno-hackernews-api:2.1 -f dockerfile .
 docker build -t epapagno-persistence-worker:2.0 -f worker.dockerfile .
-docker save -o hackernews-2.0.tar epapagno-hackernews-api:2.0 epapagno-persistence-worker:2.0
-docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
-docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
+docker save -o hackernews-2.1.tar epapagno-hackernews-api:2.1 epapagno-persistence-worker:2.0
+docker cp hackernews-2.1.tar desktop-control-plane:/root/hackernews-2.1.tar
+docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.1.tar
 docker exec desktop-control-plane ctr -n k8s.io images ls | Select-String "epapagno"
 ```
 
-**2. Create namespace and Secrets:** replace placeholders; use matching database credentials. Accept licenses before setting ACCEPT_EULA=Y. Skip Secret creation if already configured.
+**2. Create namespace and Secrets:** also create epapagno-jwt-secret as described above after creating the namespace; replace placeholders; use matching database credentials. Accept licenses before setting ACCEPT_EULA=Y. Skip Secret creation if already configured.
 
 ```powershell
 kubectl apply -f k8s/namespace.yaml
@@ -406,7 +451,7 @@ Add:
 
 ```powershell
 kubectl apply -f k8s/ingress.yaml -n epapagno-hackernews
-curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
 ```
 
 **7. Verify persistence:**
@@ -420,8 +465,8 @@ kubectl exec epapagno-postgres-0 -n epapagno-hackernews -- sh -c 'psql -U $POSTG
 
 ```powershell
 kubectl exec deployment/epapagno-redis -n epapagno-hackernews -- redis-cli DEL 'hackernews:{best}:snapshot'
-curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
-curl.exe -i "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://epapagno-hackernews.local/api/stories/best?qtyStories=10"
 ```
 
 Expect Local, then Cache.
@@ -458,7 +503,7 @@ Run with the .NET 8 SDK:
 dotnet test
 ```
 
-Tests use xUnit and Moq and cover caching, fallback, refresh concurrency, retries, cancellation and Worker acknowledgment ordering. For real infrastructure checks, follow the deployment validation steps above.
+Tests use xUnit and Moq and cover caching, fallback, refresh concurrency, retries, cancellation and Worker acknowledgment ordering. TestHost exercises the actual JWT middleware and protected controller. For real infrastructure checks, follow the deployment validation steps above.
 
 ## Known limitations
 

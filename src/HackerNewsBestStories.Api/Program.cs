@@ -1,4 +1,6 @@
 using HackerNewsBestStories.Data;
+using HackerNewsBestStories.Api.Security;
+using Microsoft.OpenApi;
 using HackerNewsBestStories.Data.Repositories;
 using Microsoft.EntityFrameworkCore;
 using Azure.Messaging.ServiceBus;
@@ -12,7 +14,21 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddControllers();
 builder.Services.AddSingleton<TimeProvider>(TimeProvider.System);
 builder.Services.AddEndpointsApiExplorer();
-builder.Services.AddSwaggerGen(options => options.OperationFilter<RankingHeadersFilter>());
+builder.Services.AddSwaggerGen(options =>
+{
+    options.OperationFilter<RankingHeadersFilter>();
+    options.AddSecurityDefinition("Bearer", new OpenApiSecurityScheme
+    {
+        Type = SecuritySchemeType.Http,
+        Scheme = "bearer",
+        BearerFormat = "JWT"
+    });
+    options.AddSecurityRequirement(document => new OpenApiSecurityRequirement
+    {
+        [new OpenApiSecuritySchemeReference("Bearer", document)] = []
+    });
+});
+builder.Services.AddRankingAuthentication(builder.Configuration);
 builder.Services.AddHealthChecks();
 
 builder.Services
@@ -65,8 +81,11 @@ if (app.Environment.IsDevelopment())
     app.UseSwaggerUI();
 }
 
-app.MapHealthChecks("/health/live");
-app.MapHealthChecks("/health/ready");
+app.UseAuthentication();
+app.UseAuthorization();
+
+app.MapHealthChecks("/health/live").AllowAnonymous();
+app.MapHealthChecks("/health/ready").AllowAnonymous();
 app.MapControllers();
 
 app.Run();
