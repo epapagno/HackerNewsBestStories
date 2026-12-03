@@ -39,7 +39,7 @@ The stories endpoint requires a signed JWT with issuer dotnet-user-jwts, audienc
 1. Generate a development token on the host:
 
 ```powershell
-dotnet user-jwts create --project src/HackerNewsBestStories.Api --issuer dotnet-user-jwts --audience hackernews-api --scope stories:read --valid-for 01:00:00
+dotnet user-jwts create --project src/HackerNewsBestStories.Api --issuer dotnet-user-jwts --audience hackernews-api --scope stories:read --valid-for 1h
 ```
 
 Copy only the token into a local PowerShell variable:
@@ -379,11 +379,11 @@ Expect Local, then Cache. Stop with docker compose down (without -v to retain Po
 ```powershell
 kubectl get nodes
 docker compose down
-docker build -t epapagno-hackernews-api:2.0 -f dockerfile .
+docker build -t epapagno-hackernews-api:2.1 -f dockerfile .
 docker build -t epapagno-persistence-worker:2.0 -f worker.dockerfile .
-docker save -o hackernews-2.0.tar epapagno-hackernews-api:2.0 epapagno-persistence-worker:2.0
-docker cp hackernews-2.0.tar desktop-control-plane:/root/hackernews-2.0.tar
-docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.0.tar
+docker save -o hackernews-2.1.tar epapagno-hackernews-api:2.1 epapagno-persistence-worker:2.0
+docker cp hackernews-2.1.tar desktop-control-plane:/root/hackernews-2.1.tar
+docker exec desktop-control-plane ctr -n k8s.io images import /root/hackernews-2.1.tar
 docker exec desktop-control-plane ctr -n k8s.io images ls | Select-String "epapagno"
 ```
 
