@@ -304,8 +304,6 @@ To target revision 2 explicitly, use `GET {{apimUrl}};rev=2/v1/stories/best?limi
 
 The lab uses HS256 development tokens, not a production identity provider. The backend remains independently reachable over HTTPS, so APIM subscription limits and transformations are not enforced on direct backend requests. Backend access restrictions and Microsoft Entra ID integration are follow-up work. Never publish signing keys or subscription keys.
 
-See the [Roadmap](#roadmap) for planned enhancements.
-
 ## Technical decisions
 
 | Component | Rationale |
@@ -597,22 +595,3 @@ Tests use xUnit and Moq and cover caching, fallback, refresh concurrency, retrie
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
 - Unit tests do not replace integration tests for PostgreSQL concurrency, duplicate/older messages, existing-schema adoption and distributed failure scenarios.
 - Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.
-
-## Roadmap
-
-### Azure API Management and cloud integration
-
-- [x] Deploy the application to a VPS with Easypanel and Docker Compose.
-- [x] Configure Azure API Management, backend routing, products and subscriptions.
-- [x] Implement rate limiting, JWT validation and scope authorization.
-- [x] Implement parameter validation, request/response transformations and error handling.
-- [x] Create and test independent API revision routes.
-- [ ] **Next: Microsoft Entra ID and OAuth 2.0** — app registrations, client credentials, authorization code with PKCE, app roles, delegated scopes and token validation in APIM and .NET.
-- [ ] **Application Insights** — request telemetry, diagnostics and distributed tracing.
-- [ ] **Azure Key Vault and Managed Identity** — secure secret management and identity-based access.
-- [ ] Native APIM version sets and revision publication/rollback.
-- [ ] APIOps with GitHub Actions — version-controlled API definitions, policies and automated deployment.
-- [ ] Backend access restrictions to prevent bypassing gateway controls.
-
-External Redis caching remains an optional proof of concept: policies are configured in an experimental revision, but the external cache connection and runtime behavior have not been validated.
-
