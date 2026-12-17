@@ -1,6 +1,6 @@
 # Hacker News Best Stories API
 
-ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence with Entity Framework Core 8 and PostgreSQL, and local Docker Compose / Kubernetes deployment.
+ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence with Entity Framework Core 8 and PostgreSQL, and local Docker Compose / Kubernetes deployment, with a cloud API gateway lab using Azure API Management.
 
 ## API contract
 
@@ -74,7 +74,7 @@ curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories
 
 Use http://epapagno-hackernews.local for Kubernetes. In Development Swagger, select Authorize and paste the JWT without the Bearer prefix.
 
-This is a local-only development authentication setup, not an OAuth server or user-login system. HTTP is for isolated local testing; production requires HTTPS and a trusted identity provider with asymmetric signing and key rotation. Do not distribute the symmetric signing key to consumers.
+This is a development authentication setup, also used in the isolated cloud lab described below, not an OAuth server or user-login system. HTTP is for isolated local testing; production requires HTTPS and a trusted identity provider with asymmetric signing and key rotation. Do not distribute the symmetric signing key to consumers.
 
 ## Distributed architecture
 
@@ -222,6 +222,102 @@ flowchart TD
 ```
 
 The ingress controller and storage provisioner are cluster infrastructure; they are not installed by these application manifests.
+
+## Azure API Management (APIM)
+
+The cloud lab deploys Azure API Management (Consumption, Spain Central) as an API gateway in front of the ASP.NET Core API hosted on a Hostinger VPS with Easypanel and Docker Compose. APIM manages the public API contract, subscription-based access, throttling and JWT validation independently of the application.
+
+### Gateway architecture
+
+```mermaid
+flowchart LR
+    C[Postman / API consumers] -->|HTTPS - JWT and subscription key| G
+    T[.NET user-jwts - development issuer] -.->|Access token| C
+    subgraph AZ[Azure - API Management]
+        G[APIM Gateway]
+        G --> P[Products and subscriptions]
+        P --> A[JWT validation and scope authorization]
+        A --> V[Parameter validation and transformations]
+        V --> B[Backend configuration]
+        E[Experimental revision 2 - external cache policies] -.-> X[(External Redis - not connected)]
+    end
+    B -->|HTTPS - forward JWT| TR
+    subgraph VPS[Hostinger VPS - Easypanel]
+        TR[Traefik reverse proxy] -->|HTTP 8080| API[ASP.NET Core API - JWT validation]
+        subgraph DC[Docker Compose]
+            API --> R[(Redis application cache)]
+            API --> PG[(PostgreSQL)]
+            API --> SB[Service Bus emulator]
+            SB --> W[Persistence Worker]
+            W --> PG
+            SB --> SQL[(SQL Server)]
+        end
+    end
+    API --> H[Hacker News API]
+```
+
+APIM and the application validate the JWT independently. The gateway forwards the original Bearer token to the backend. The subscription key identifies an APIM subscription for product access and rate limiting; it is not a replacement for JWT authentication. Redis used by the application remains private to Docker and is not exposed as an APIM cache.
+
+### Products and traffic management
+
+| Product | Rate limit | Example subscriptions |
+| --- | --- | --- |
+| Hacker News Basic | 5 calls per 60 seconds | Client A, Client B |
+| Hacker News Premium | 50 calls per 60 seconds | Client C |
+
+Limits are applied per subscription through product-scoped policies, not per JWT or individual primary/secondary key. Clients A and B have independent counters. The Basic product exposes `X-RateLimit-Limit` and `X-RateLimit-Remaining`; throttled requests return HTTP 429 with `Retry-After`.
+
+### Public API contract
+
+Gateway base URL: `https://apim-hackernews.azure-api.net/hackernews`
+
+| Method | Path (relative to base URL) | Purpose |
+| --- | --- | --- |
+| GET | `/api/stories/best?qtyStories=10` | Original backend-compatible contract |
+| GET | `/v1/stories/best?limit=10` | Gateway-managed contract; integer limit 1–100, default 10 |
+| GET | `/v1/stories/summary?limit=10` | Reduced response containing id, title and score |
+
+The v1 stories operation validates parameters against the API schema, rewrites the URI to `/api/stories/best`, maps `limit` to `qtyStories` and removes the original parameter before forwarding. The summary operation uses a Liquid response transformation. The `/v1` path is defined manually; native APIM API version sets are not implemented yet.
+
+### Calling the gateway
+
+Generate a short-lived JWT using the development authentication procedure above and the signing configuration shared by the lab backend and APIM. Obtain a subscription key from an authorized APIM subscription; do not commit or share credentials.
+
+PowerShell example:
+
+```powershell
+$apimUrl = 'https://apim-hackernews.azure-api.net/hackernews'
+$token = '<access-token>'
+$subscriptionKey = '<subscription-key>'
+
+curl.exe -i -H "Authorization: Bearer $token" -H "Ocp-Apim-Subscription-Key: $subscriptionKey" "$apimUrl/v1/stories/best?limit=5"
+```
+
+For Postman, configure collection variables `apimUrl`, `token`, `subscriptionKey` and `qtyStories` (for example, 5). Set Bearer Token authentication to `{{token}}`, add `Ocp-Apim-Subscription-Key: {{subscriptionKey}}` and send `GET {{apimUrl}}/v1/stories/best?limit={{qtyStories}}`. Keep actual tokens and keys local and out of shared exports.
+
+| Test | Expected result |
+| --- | --- |
+| Valid subscription, JWT and scope | HTTP 200 |
+| Missing or invalid JWT with valid subscription | HTTP 401 |
+| Valid JWT without stories:read | HTTP 403 |
+| Invalid limit on v1 stories operation | HTTP 400 |
+| Exceed product rate limit | HTTP 429 |
+
+### Policies and lifecycle
+
+- API scope: `validate-jwt` using named values for issuer, audience and secret signing key; scope authorization; `set-backend-service`; standardized error handling.
+- Product scope: subscription-based `rate-limit` policies for Basic and Premium.
+- Operation scope: `validate-parameters`, `rewrite-uri`, `set-query-parameter`, request/response headers and Liquid transformation where applicable.
+- Diagnostic headers on the v1 stories operation include `X-Request-Id`, `X-Product` and `X-API-Version`. APIM Trace can be used to inspect policy execution.
+- Revision 1 remains current. Revision 2 is an experimental external caching proof of concept, identifiable via `X-API-Revision` on the v1 stories operation.
+
+To target revision 2 explicitly, use `GET {{apimUrl}};rev=2/v1/stories/best?limit=5` with the same credentials. Both revision routes were tested before introducing experimental caching policies. The external Redis connection has not been configured; cache hits, misses and TTL have not been validated. Do not promote revision 2 as a working caching deployment.
+
+### Security boundaries and next steps
+
+The lab uses HS256 development tokens, not a production identity provider. The backend remains independently reachable over HTTPS, so APIM subscription limits and transformations are not enforced on direct backend requests. Backend access restrictions and Microsoft Entra ID integration are follow-up work. Never publish signing keys or subscription keys.
+
+Planned enhancements: Microsoft Entra ID (OAuth 2.0 client credentials and authorization code with PKCE), Application Insights, Key Vault and managed identity, native API versioning and APIOps with GitHub Actions.
 
 ## Technical decisions
 
