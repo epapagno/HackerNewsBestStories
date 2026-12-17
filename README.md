@@ -230,30 +230,17 @@ The cloud lab deploys Azure API Management (Consumption, Spain Central) as an AP
 ### Gateway architecture
 
 ```mermaid
-flowchart LR
-    C[Postman / API consumers] -->|HTTPS - JWT and subscription key| G
-    T[.NET user-jwts - development issuer] -.->|Access token| C
-    subgraph AZ[Azure - API Management]
-        G[APIM Gateway]
-        G --> P[Products and subscriptions]
-        P --> A[JWT validation and scope authorization]
-        A --> V[Parameter validation and transformations]
-        V --> B[Backend configuration]
-        E[Experimental revision 2 - external cache policies] -.-> X[(External Redis - not connected)]
+flowchart TD
+    T["Development JWT issuer"] -.->|Access token| C["Postman / API consumers"]
+    C -->|HTTPS - JWT + subscription key| G
+    subgraph AZ["Azure API Management - Consumption"]
+        G["API Gateway"] --> P["Products, subscriptions and rate limiting"]
+        P --> A["JWT validation and scope authorization"]
+        A --> V["Parameter validation and transformations"]
+        V --> B["Backend configuration"]
+        E["Revision 2 - experimental caching"] -.-> X["External Redis - not connected"]
     end
-    B -->|HTTPS - forward JWT| TR
-    subgraph VPS[Hostinger VPS - Easypanel]
-        TR[Traefik reverse proxy] -->|HTTP 8080| API[ASP.NET Core API - JWT validation]
-        subgraph DC[Docker Compose]
-            API --> R[(Redis application cache)]
-            API --> PG[(PostgreSQL)]
-            API --> SB[Service Bus emulator]
-            SB --> W[Persistence Worker]
-            W --> PG
-            SB --> SQL[(SQL Server)]
-        end
-    end
-    API --> H[Hacker News API]
+    B -->|HTTPS - forward JWT| VPS["VPS Hosting"]
 ```
 
 APIM and the application validate the JWT independently. The gateway forwards the original Bearer token to the backend. The subscription key identifies an APIM subscription for product access and rate limiting; it is not a replacement for JWT authentication. Redis used by the application remains private to Docker and is not exposed as an APIM cache.
@@ -313,11 +300,11 @@ For Postman, configure collection variables `apimUrl`, `token`, `subscriptionKey
 
 To target revision 2 explicitly, use `GET {{apimUrl}};rev=2/v1/stories/best?limit=5` with the same credentials. Both revision routes were tested before introducing experimental caching policies. The external Redis connection has not been configured; cache hits, misses and TTL have not been validated. Do not promote revision 2 as a working caching deployment.
 
-### Security boundaries and next steps
+### Security boundaries
 
 The lab uses HS256 development tokens, not a production identity provider. The backend remains independently reachable over HTTPS, so APIM subscription limits and transformations are not enforced on direct backend requests. Backend access restrictions and Microsoft Entra ID integration are follow-up work. Never publish signing keys or subscription keys.
 
-Planned enhancements: Microsoft Entra ID (OAuth 2.0 client credentials and authorization code with PKCE), Application Insights, Key Vault and managed identity, native API versioning and APIOps with GitHub Actions.
+See the [Roadmap](#roadmap) for planned enhancements.
 
 ## Technical decisions
 
@@ -610,3 +597,22 @@ Tests use xUnit and Moq and cover caching, fallback, refresh concurrency, retrie
 - The persistence timestamp is stored in PostgreSQL but not exposed in HTTP headers.
 - Unit tests do not replace integration tests for PostgreSQL concurrency, duplicate/older messages, existing-schema adoption and distributed failure scenarios.
 - Compose uses startup ordering rather than full dependency readiness checks for PostgreSQL and Service Bus. CI/CD test gating and stronger startup coordination are follow-up work.
+
+## Roadmap
+
+### Azure API Management and cloud integration
+
+- [x] Deploy the application to a VPS with Easypanel and Docker Compose.
+- [x] Configure Azure API Management, backend routing, products and subscriptions.
+- [x] Implement rate limiting, JWT validation and scope authorization.
+- [x] Implement parameter validation, request/response transformations and error handling.
+- [x] Create and test independent API revision routes.
+- [ ] **Next: Microsoft Entra ID and OAuth 2.0** — app registrations, client credentials, authorization code with PKCE, app roles, delegated scopes and token validation in APIM and .NET.
+- [ ] **Application Insights** — request telemetry, diagnostics and distributed tracing.
+- [ ] **Azure Key Vault and Managed Identity** — secure secret management and identity-based access.
+- [ ] Native APIM version sets and revision publication/rollback.
+- [ ] APIOps with GitHub Actions — version-controlled API definitions, policies and automated deployment.
+- [ ] Backend access restrictions to prevent bypassing gateway controls.
+
+External Redis caching remains an optional proof of concept: policies are configured in an experimental revision, but the external cache connection and runtime behavior have not been validated.
+
