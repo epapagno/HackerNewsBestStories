@@ -7,6 +7,8 @@ public static class RankingAuthentication
 {
     public const string ReadPolicy = "StoriesRead";
     public const string ReadScope = "stories:read";
+    public const string ReadRole = "Stories.Read";
+    private const string EntraScheme = "EntraId";
     private const string Issuer = "dotnet-user-jwts";
     private const string Audience = "hackernews-api";
 
@@ -35,7 +37,20 @@ public static class RankingAuthentication
         if (keyBytes.Length < 32)
             throw new InvalidOperationException("The JWT signing key must contain at least 256 bits.");
 
-        services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
+        // Entra ID is opt-in so existing deployments and legacy-only tests keep working.
+        var tenantId = configuration["EntraId:TenantId"];
+        var apiClientId = configuration["EntraId:ApiClientId"];
+        var consumerClientId = configuration["EntraId:ConsumerClientId"];
+        var entraEnabled = configuration.GetValue<bool>("EntraId:Enabled");
+
+        if (entraEnabled && (!Guid.TryParse(tenantId, out _) ||
+            !Guid.TryParse(apiClientId, out _) ||
+            !Guid.TryParse(consumerClientId, out _)))
+            throw new InvalidOperationException("Configure valid Entra ID tenant, API and consumer IDs.");
+
+        var entraIssuer = $"https://sts.windows.net/{tenantId}/";
+
+        var authentication = services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             .AddJwtBearer(options =>
             {
                 options.MapInboundClaims = false;
@@ -56,12 +71,53 @@ public static class RankingAuthentication
                 };
             });
 
+        if (entraEnabled)
+        {
+            authentication.AddJwtBearer(EntraScheme, options =>
+            {
+                options.Authority = $"https://login.microsoftonline.com/{tenantId}";
+                options.RequireHttpsMetadata = true;
+                options.MapInboundClaims = false;
+                options.IncludeErrorDetails = false;
+                options.TokenValidationParameters = new TokenValidationParameters
+                {
+                    ValidateIssuer = true,
+                    ValidIssuer = entraIssuer,
+                    ValidateAudience = true,
+                    ValidAudience = $"api://{apiClientId}",
+                    ValidateLifetime = true,
+                    RequireExpirationTime = true,
+                    RequireSignedTokens = true,
+                    ValidateIssuerSigningKey = true,
+                    ValidAlgorithms = [SecurityAlgorithms.RsaSha256],
+                    RoleClaimType = "roles",
+                    ClockSkew = TimeSpan.Zero
+                };
+            });
+        }
+
         services.AddAuthorization(options => options.AddPolicy(ReadPolicy, policy =>
         {
+            policy.AddAuthenticationSchemes(JwtBearerDefaults.AuthenticationScheme);
+            if (entraEnabled)
+                policy.AddAuthenticationSchemes(EntraScheme);
+
             policy.RequireAuthenticatedUser();
-            policy.RequireAssertion(context => context.User.FindAll("scope")
-                .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
-                .Contains(ReadScope, StringComparer.Ordinal));
+            policy.RequireAssertion(context => context.User.Identities.Any(identity =>
+                identity.IsAuthenticated &&
+                (
+                    (identity.HasClaim("iss", Issuer) &&
+                     identity.FindAll("scope")
+                        .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        .Contains(ReadScope, StringComparer.Ordinal))
+                    ||
+                    (entraEnabled &&
+                     identity.HasClaim("iss", entraIssuer) &&
+                     identity.HasClaim("ver", "1.0") &&
+                     identity.HasClaim("appid", consumerClientId!) &&
+                     identity.HasClaim("roles", ReadRole) &&
+                     !identity.HasClaim(claim => claim.Type == "scp"))
+                )));
         }));
 
         return services;
