@@ -15,6 +15,7 @@ services:
       EntraId__TenantId: ${EntraId__TenantId:-}
       EntraId__ApiClientId: ${EntraId__ApiClientId:-}
       EntraId__ConsumerClientId: ${EntraId__ConsumerClientId:-}
+      EntraId__InteractiveClientId: ${EntraId__InteractiveClientId:-}
 
   postgres:
     image: postgres:17
