@@ -8,6 +8,7 @@ public static class RankingAuthentication
     public const string ReadPolicy = "StoriesRead";
     public const string ReadScope = "stories:read";
     public const string ReadRole = "Stories.Read";
+    public const string DelegatedReadScope = "Stories.Read.Delegated";
     private const string EntraScheme = "EntraId";
     private const string Issuer = "dotnet-user-jwts";
     private const string Audience = "hackernews-api";
@@ -41,12 +42,19 @@ public static class RankingAuthentication
         var tenantId = configuration["EntraId:TenantId"];
         var apiClientId = configuration["EntraId:ApiClientId"];
         var consumerClientId = configuration["EntraId:ConsumerClientId"];
+        var interactiveClientId = configuration["EntraId:InteractiveClientId"];
         var entraEnabled = configuration.GetValue<bool>("EntraId:Enabled");
 
         if (entraEnabled && (!Guid.TryParse(tenantId, out _) ||
             !Guid.TryParse(apiClientId, out _) ||
             !Guid.TryParse(consumerClientId, out _)))
             throw new InvalidOperationException("Configure valid Entra ID tenant, API and consumer IDs.");
+
+        // Delegated access is optional and does not change existing M2M deployments.
+        var delegatedEnabled = entraEnabled && !string.IsNullOrWhiteSpace(interactiveClientId);
+        if (delegatedEnabled && (!Guid.TryParse(interactiveClientId, out var interactiveId) ||
+            interactiveId == Guid.Parse(consumerClientId!)))
+            throw new InvalidOperationException("Configure a valid, distinct Entra ID interactive client ID.");
 
         var entraIssuer = $"https://sts.windows.net/{tenantId}/";
 
@@ -117,6 +125,14 @@ public static class RankingAuthentication
                      identity.HasClaim("appid", consumerClientId!) &&
                      identity.HasClaim("roles", ReadRole) &&
                      !identity.HasClaim(claim => claim.Type == "scp"))
+                    ||
+                    (delegatedEnabled &&
+                     identity.HasClaim("iss", entraIssuer) &&
+                     identity.HasClaim("ver", "1.0") &&
+                     identity.HasClaim("appid", interactiveClientId!) &&
+                     identity.FindAll("scp")
+                        .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+                        .Contains(DelegatedReadScope, StringComparer.Ordinal))
                 )));
         }));
 
