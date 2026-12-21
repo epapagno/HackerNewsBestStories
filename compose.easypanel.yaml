@@ -11,6 +11,10 @@ services:
       Redis__ConnectionString: redis:6379,abortConnect=false
       ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
       ConnectionStrings__ServiceBus: Endpoint=sb://servicebus;SharedAccessKeyName=RootManageSharedAccessKey;SharedAccessKey=SAS_KEY_VALUE;UseDevelopmentEmulator=true;
+      EntraId__Enabled: ${EntraId__Enabled:-false}
+      EntraId__TenantId: ${EntraId__TenantId:-}
+      EntraId__ApiClientId: ${EntraId__ApiClientId:-}
+      EntraId__ConsumerClientId: ${EntraId__ConsumerClientId:-}
 
   postgres:
     image: postgres:17
