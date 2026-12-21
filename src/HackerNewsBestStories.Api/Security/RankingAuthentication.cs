@@ -118,14 +118,14 @@ public static class RankingAuthentication
                      identity.FindAll("scope")
                         .SelectMany(claim => claim.Value.Split(' ', StringSplitOptions.RemoveEmptyEntries))
                         .Contains(ReadScope, StringComparer.Ordinal))
-                    ||
+                    || //By Application Role   
                     (entraEnabled &&
                      identity.HasClaim("iss", entraIssuer) &&
                      identity.HasClaim("ver", "1.0") &&
                      identity.HasClaim("appid", consumerClientId!) &&
                      identity.HasClaim("roles", ReadRole) &&
                      !identity.HasClaim(claim => claim.Type == "scp"))
-                    ||
+                    || //By Delegated Scope 
                     (delegatedEnabled &&
                      identity.HasClaim("iss", entraIssuer) &&
                      identity.HasClaim("ver", "1.0") &&
