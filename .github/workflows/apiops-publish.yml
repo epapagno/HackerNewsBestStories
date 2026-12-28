@@ -4,9 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       commit_id:
-        description: 'Baseline commit SHA for incremental publish'
+        description: 'Commit SHA to publish'
         required: true
         type: string
+      dry_run:
+        description: 'Simulate deployment without applying changes'
+        required: true
+        default: true
+        type: boolean
 
 permissions:
   id-token: write
@@ -39,16 +44,23 @@ jobs:
           npm install -g @azure-tools/apiops-cli
           apiops --version
 
-      - name: Preview APIM configuration deployment
+      - name: Publish APIM configuration
         env:
-          BASELINE_COMMIT: ${{ inputs.commit_id }}
+          COMMIT_ID: ${{ inputs.commit_id }}
+          DRY_RUN: ${{ inputs.dry_run }}
         run: |
-          git rev-parse --verify "${BASELINE_COMMIT}^{commit}"
+          git rev-parse --verify "${COMMIT_ID}^{commit}"
 
-          apiops publish \
-            --subscription-id "${{ vars.AZURE_SUBSCRIPTION_ID }}" \
-            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
-            --service-name "${{ vars.APIM_SERVICE_NAME }}" \
-            --source ./apim \
-            --commit-id "$BASELINE_COMMIT" \
-            --dry-run
+          args=(
+            --subscription-id "${{ vars.AZURE_SUBSCRIPTION_ID }}"
+            --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}"
+            --service-name "${{ vars.APIM_SERVICE_NAME }}"
+            --source ./apim
+            --commit-id "$COMMIT_ID"
+          )
+
+          if [[ "$DRY_RUN" == "true" ]]; then
+            args+=(--dry-run)
+          fi
+
+          apiops publish "${args[@]}"
