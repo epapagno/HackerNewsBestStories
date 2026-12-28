@@ -2,6 +2,11 @@ name: APIOps - Publish Configuration
 
 on:
   workflow_dispatch:
+    inputs:
+      commit_id:
+        description: 'Baseline commit SHA for incremental publish'
+        required: true
+        type: string
 
 permissions:
   id-token: write
@@ -35,10 +40,15 @@ jobs:
           apiops --version
 
       - name: Preview APIM configuration deployment
+        env:
+          BASELINE_COMMIT: ${{ inputs.commit_id }}
         run: |
+          git rev-parse --verify "${BASELINE_COMMIT}^{commit}"
+
           apiops publish \
             --subscription-id "${{ vars.AZURE_SUBSCRIPTION_ID }}" \
             --resource-group "${{ vars.AZURE_RESOURCE_GROUP }}" \
             --service-name "${{ vars.APIM_SERVICE_NAME }}" \
             --source ./apim \
+            --commit-id "$BASELINE_COMMIT" \
             --dry-run
