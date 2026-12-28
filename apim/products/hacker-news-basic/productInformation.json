@@ -1,0 +1,19 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/products/hacker-news-basic",
+  "type": "Microsoft.ApiManagement/service/products",
+  "name": "hacker-news-basic",
+  "properties": {
+    "displayName": "Hacker News Basic",
+    "description": "Basic access to Hacker News API",
+    "terms": null,
+    "subscriptionRequired": true,
+    "approvalRequired": false,
+    "subscriptionsLimit": null,
+    "state": "published",
+    "groups": [],
+    "authenticationType": [
+      "subscription-key"
+    ],
+    "application": null
+  }
+}

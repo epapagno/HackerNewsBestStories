@@ -1,0 +1,45 @@
+<!--
+    - Policies are applied in the order they appear.
+    - Position <base/> inside a section to inherit policies from the outer scope.
+    - Comments within policies are not preserved.
+-->
+<!-- Add policies as children to the <inbound>, <outbound>, <backend>, and <on-error> elements -->
+<policies>
+	<!-- Throttle, authorize, validate, cache, or transform the requests -->
+	<inbound>
+		<base />
+		<validate-parameters specified-parameter-action="prevent" unspecified-parameter-action="ignore" errors-variable-name="validationErrors" />
+		<rewrite-uri template="/api/stories/best" copy-unmatched-params="true" />
+		<set-query-parameter name="qtyStories" exists-action="override">
+			<value>@(context.Request.OriginalUrl.Query.GetValueOrDefault("limit", "10"))</value>
+		</set-query-parameter>
+		<set-query-parameter name="limit" exists-action="delete" />
+	</inbound>
+	<!-- Control if and how the requests are forwarded to services  -->
+	<backend>
+		<base />
+	</backend>
+	<!-- Customize the responses -->
+	<outbound>
+		<base />
+		<choose>
+			<when condition="@(context.Response.StatusCode == 200)">
+				<set-body template="liquid">
+                    [
+                        {% JSONArrayFor story in body %}
+                        {
+                            "id": {{story.id}},
+                            "title": "{{story.title}}",
+                            "score": {{story.score}}
+                        }
+                        {% endJSONArrayFor %}
+                    ]
+                </set-body>
+			</when>
+		</choose>
+	</outbound>
+	<!-- Handle exceptions and customize error responses  -->
+	<on-error>
+		<base />
+	</on-error>
+</policies>

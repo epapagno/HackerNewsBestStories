@@ -1,0 +1,28 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/apis/epapagno-hacker-news-api;rev=3/schemas/6b21585d2316f604f4138ea3",
+  "type": "Microsoft.ApiManagement/service/apis/schemas",
+  "name": "6b21585d2316f604f4138ea3",
+  "properties": {
+    "contentType": "application/vnd.oai.openapi.components+json",
+    "document": {
+      "components": {
+        "schemas": {
+          "ApiStoriesBestGetRequest": {
+            "enum": [
+              "10"
+            ],
+            "type": "Integer",
+            "x-apim-inline": true
+          },
+          "V1StoriesBestGetRequest": {
+            "maximum": 100,
+            "minimum": 1,
+            "type": "integer",
+            "default": 10,
+            "x-apim-inline": true
+          }
+        }
+      }
+    }
+  }
+}

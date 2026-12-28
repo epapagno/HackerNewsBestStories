@@ -1,0 +1,15 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/apis/epapagno-hacker-news-api;rev=3/operations/get-best-stories-summary",
+  "type": "Microsoft.ApiManagement/service/apis/operations",
+  "name": "get-best-stories-summary",
+  "properties": {
+    "displayName": "Get Best Stories Summary",
+    "method": "GET",
+    "urlTemplate": "/v1/stories/summary",
+    "templateParameters": [],
+    "description": "",
+    "responses": [],
+    "policies": null,
+    "effectivePath": null
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/backends/hackernews-backend",
+  "type": "Microsoft.ApiManagement/service/backends",
+  "name": "hackernews-backend",
+  "properties": {
+    "title": null,
+    "description": "epapagno Hacker News API hosted on Hostinger VPS",
+    "type": "Single",
+    "url": "https://epapagno-epdb-hackernews.qoausr.easypanel.host",
+    "protocol": "http",
+    "credentials": {
+      "query": {},
+      "header": {}
+    },
+    "tls": {
+      "validateCertificateChain": true,
+      "validateCertificateName": true
+    }
+  }
+}
