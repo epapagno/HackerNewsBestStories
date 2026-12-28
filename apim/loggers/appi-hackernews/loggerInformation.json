@@ -1,0 +1,15 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/loggers/appi-hackernews",
+  "type": "Microsoft.ApiManagement/service/loggers",
+  "name": "appi-hackernews",
+  "properties": {
+    "loggerType": "applicationInsights",
+    "description": null,
+    "credentials": {
+      "instrumentationKey": "{{Logger-Credentials--6b2a5e3304d9791d3c9b0489}}"
+    },
+    "isBuffered": true,
+    "resourceId": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/microsoft.insights/components/appi-hackernews",
+    "maxMessageSizeInBytes": null
+  }
+}

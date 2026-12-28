@@ -1,0 +1,37 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/apis/epapagno-hacker-news-api/operations/get-best-stories-v1",
+  "type": "Microsoft.ApiManagement/service/apis/operations",
+  "name": "get-best-stories-v1",
+  "properties": {
+    "displayName": "Get Best Stories V1",
+    "method": "GET",
+    "urlTemplate": "/v1/stories/best",
+    "templateParameters": [],
+    "description": "routing version",
+    "request": {
+      "queryParameters": [
+        {
+          "name": "limit",
+          "description": "Number of stories to return",
+          "type": "integer",
+          "defaultValue": "10",
+          "values": [],
+          "schemaId": "6b21585d2316f604f4138ea3",
+          "typeName": "V1StoriesBestGetRequest"
+        }
+      ],
+      "headers": [],
+      "representations": []
+    },
+    "responses": [
+      {
+        "statusCode": 200,
+        "description": "",
+        "representations": [],
+        "headers": []
+      }
+    ],
+    "policies": null,
+    "effectivePath": null
+  }
+}

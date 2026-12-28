@@ -1,0 +1,61 @@
+openapi: 3.0.1
+info:
+  title: epapagno - Hacker News API
+  description: ''
+  version: ''
+servers:
+  - url: https://apim-hackernews.azure-api.net/hackernews
+paths:
+  /api/stories/best:
+    get:
+      summary: Get Best Stories
+      description: Returns the best Hacker News stories from diferent sources Cache External Local
+      operationId: get-best-stories
+      parameters:
+        - name: qtyStories
+          in: query
+          description: Number of stories to return
+          schema:
+            enum:
+              - '10'
+            type: Integer
+      responses:
+        '200':
+          description: ''
+  /v1/stories/best:
+    get:
+      summary: Get Best Stories V1
+      description: routing version
+      operationId: get-best-stories-v1
+      parameters:
+        - name: limit
+          in: query
+          description: Number of stories to return
+          schema:
+            maximum: 100.0
+            minimum: 1.0
+            type: integer
+            default: 10
+      responses:
+        '200':
+          description: ''
+  /v1/stories/summary:
+    get:
+      summary: Get Best Stories Summary
+      operationId: get-best-stories-summary
+      responses:
+        '200':
+          description: ''
+components:
+  securitySchemes:
+    apiKeyHeader:
+      type: apiKey
+      name: Ocp-Apim-Subscription-Key
+      in: header
+    apiKeyQuery:
+      type: apiKey
+      name: subscription-key
+      in: query
+security:
+  - apiKeyHeader: [ ]
+  - apiKeyQuery: [ ]

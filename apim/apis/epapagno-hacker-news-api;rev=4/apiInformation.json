@@ -1,0 +1,36 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/apis/epapagno-hacker-news-api;rev=4",
+  "type": "Microsoft.ApiManagement/service/apis",
+  "name": "epapagno-hacker-news-api;rev=4",
+  "properties": {
+    "displayName": "epapagno - Hacker News API",
+    "apiRevision": "4",
+    "description": "",
+    "subscriptionRequired": true,
+    "serviceUrl": "https://epapagno-epdb-hackernews.qoausr.easypanel.host",
+    "backendId": null,
+    "path": "hackernews",
+    "protocols": [
+      "https"
+    ],
+    "mcpProperties": null,
+    "a2aProperties": null,
+    "isAgent": false,
+    "agent": null,
+    "jsonRpcProperties": null,
+    "authenticationSettings": {
+      "oAuth2": null,
+      "openid": null,
+      "oAuth2AuthenticationSettings": [],
+      "openidAuthenticationSettings": []
+    },
+    "subscriptionKeyParameterNames": {
+      "header": "Ocp-Apim-Subscription-Key",
+      "query": "subscription-key",
+      "bearer": null
+    },
+    "apiRevisionDescription": "Auth Code + PKCE",
+    "apiVersionSetId": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/apiVersionSets/6b2d4c8552694857660695f2",
+    "effectivePath": null
+  }
+}

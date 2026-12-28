@@ -1,0 +1,52 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/diagnostics/applicationinsights",
+  "type": "Microsoft.ApiManagement/service/diagnostics",
+  "name": "applicationinsights",
+  "properties": {
+    "alwaysLog": "allErrors",
+    "httpCorrelationProtocol": "W3C",
+    "verbosity": "information",
+    "logClientIp": true,
+    "loggerId": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/loggers/appi-hackernews",
+    "sampling": {
+      "samplingType": "fixed",
+      "percentage": 100
+    },
+    "frontend": {
+      "request": {
+        "headers": [],
+        "body": {
+          "bytes": 0,
+          "sampling": null
+        }
+      },
+      "response": {
+        "headers": [],
+        "body": {
+          "bytes": 0,
+          "sampling": null
+        }
+      }
+    },
+    "backend": {
+      "request": {
+        "headers": [],
+        "body": {
+          "bytes": 0,
+          "sampling": null
+        }
+      },
+      "response": {
+        "headers": [],
+        "body": {
+          "bytes": 0,
+          "sampling": null
+        }
+      }
+    },
+    "largeLanguageModel": null,
+    "mcp": null,
+    "a2a": null,
+    "tags": null
+  }
+}

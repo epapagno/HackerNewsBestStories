@@ -1,0 +1,11 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/namedValues/entra-api-client-id",
+  "type": "Microsoft.ApiManagement/service/namedValues",
+  "name": "entra-api-client-id",
+  "properties": {
+    "displayName": "entra-api-client-id",
+    "value": "3eb18a4b-a102-4226-9617-e00b8d4516ff",
+    "tags": [],
+    "secret": false
+  }
+}

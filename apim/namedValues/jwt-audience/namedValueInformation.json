@@ -1,0 +1,11 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/namedValues/jwt-audience",
+  "type": "Microsoft.ApiManagement/service/namedValues",
+  "name": "jwt-audience",
+  "properties": {
+    "displayName": "jwt-audience",
+    "value": "hackernews-api",
+    "tags": [],
+    "secret": false
+  }
+}

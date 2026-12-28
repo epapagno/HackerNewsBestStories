@@ -1,0 +1,11 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/namedValues/6b2a5e3304d9791d3c9b0488",
+  "type": "Microsoft.ApiManagement/service/namedValues",
+  "name": "6b2a5e3304d9791d3c9b0488",
+  "properties": {
+    "displayName": "Logger-Credentials--6b2a5e3304d9791d3c9b0489",
+    "tags": null,
+    "secret": true,
+    "value": "*** REDACTED ***"
+  }
+}

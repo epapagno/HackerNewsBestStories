@@ -1,0 +1,18 @@
+{
+  "id": "/subscriptions/01e47e95-cc80-4304-a3a5-84dc475b9768/resourceGroups/rg-hackernews-lab/providers/Microsoft.ApiManagement/service/apim-hackernews/namedValues/jwt-signing-key",
+  "type": "Microsoft.ApiManagement/service/namedValues",
+  "name": "jwt-signing-key",
+  "properties": {
+    "displayName": "jwt-signing-key",
+    "keyVault": {
+      "secretIdentifier": "https://kv-hackernews.vault.azure.net/secrets/jwt-signing-key",
+      "identityClientId": null,
+      "lastStatus": {
+        "code": "Success",
+        "timeStampUtc": "2026-12-26T16:06:26.6228048Z"
+      }
+    },
+    "tags": [],
+    "secret": true
+  }
+}
