@@ -1,140 +1,70 @@
 # Hacker News Best Stories API
 
-ASP.NET Core .NET 8 API returning the top requested Hacker News stories, with distributed caching, asynchronous persistence with Entity Framework Core 8 and PostgreSQL, and local Docker Compose / Kubernetes deployment, with a cloud API gateway lab using Azure API Management.
+A .NET 8 REST API that returns the highest-ranked Hacker News stories. The project explores distributed caching, resilience, concurrency control, asynchronous persistence, containerized deployment and authentication using a working API.
 
-## API contract
+The core application runs independently of Azure API Management (APIM). APIM was added as a separate educational lab to practice API governance and gateway policies.
 
-`GET /api/stories/best?qtyStories=10`
+## Architecture and services
 
-- Request between 1 and 500 stories; fewer may be returned if the provider supplies fewer.
-- Ranking: score descending, publication time descending, ID ascending.
-- HTTP 401 for missing/invalid JWT, HTTP 403 for insufficient permissions.
-- HTTP 400 for invalid quantity; HTTP 503 when no usable snapshot can be obtained through the normal refresh path.
-- Response body remains a JSON array.
-
-```json
-[
-  {
-    "id": 123,
-    "title": "Example story",
-    "uri": "https://example.com/story",
-    "postedBy": "user",
-    "time": "2026-08-16T10:00:00+00:00",
-    "score": 123,
-    "commentCount": 42
-  }
-]
-```
-
-| Response header | Meaning |
+| Service / technology | Responsibility |
 | --- | --- |
-| X-Data-Origin | Cache, Local (PostgreSQL), or External (Hacker News) |
-| X-Data-Fetched-At | Original retrieval timestamp in UTC |
-| X-Data-Is-Stale | Whether the freshness interval has elapsed |
+| ASP.NET Core / .NET 8 | REST API, ranking, authentication and distributed refresh |
+| Hacker News API | External source of stories |
+| Redis | Shared cache, refresh coordination and distributed lease |
+| PostgreSQL | Durable ranking snapshot and fallback data |
+| Entity Framework Core 8 | Relational data access and migrations |
+| Azure Service Bus emulator | Asynchronous snapshot delivery |
+| .NET Worker | Transactional snapshot persistence |
+| SQL Server | Internal dependency of the Service Bus emulator, not the application database |
+| Docker / Docker Compose | Containerized application and dependencies, locally and on the VPS |
+| Kubernetes / Traefik | Alternative local orchestration, replicas and ingress |
+| Hostinger VPS / Easypanel | Hosted Docker Compose deployment |
+| Microsoft Entra ID | Optional OAuth 2.0 token issuance for M2M and delegated access |
+| Azure API Management | Optional educational gateway in front of the hosted API |
 
-## JWT Bearer authentication (local development)
+## Usage options
 
-The legacy development authentication option requires a signed JWT with issuer dotnet-user-jwts, audience hackernews-api and scope stories:read. Invalid or missing tokens return HTTP 401; valid tokens without the required scope return HTTP 403. Health endpoints remain anonymous.
+| Access path | Endpoint example | Credentials |
+| --- | --- | --- |
+| Direct — Docker Compose | `http://localhost:8081/api/stories/best?qtyStories=10` | Bearer JWT |
+| Direct — Kubernetes | `http://epapagno-hackernews.local/api/stories/best?qtyStories=10` | Bearer JWT |
+| Direct — hosted backend | `https://<backend-host>/api/stories/best?qtyStories=10` | Bearer JWT |
+| Through Azure APIM | `https://apim-hackernews.azure-api.net/hackernews/v1/stories/best?limit=10` | Bearer JWT and APIM subscription key |
 
-1. Generate a development token on the host:
+Direct access uses the application's own API contract and authentication. APIM adds a gateway-managed contract, subscription policies, rate limits and transformations. These gateway controls do not apply to direct backend calls. The hosted backend URL is intentionally a placeholder here; no credentials are published.
 
-```powershell
-dotnet user-jwts create --project src/HackerNewsBestStories.Api --issuer dotnet-user-jwts --audience hackernews-api --scope stories:read --valid-for 1h
-```
+Use cURL, Postman or Development Swagger (direct API only). To run the application yourself, follow [Installation and deployment](#installation-and-deployment). To obtain a local development JWT, follow [JWT Bearer authentication](#jwt-bearer-authentication-local-development). Hosted access requires authorized credentials; automated public access is not implemented.
 
-Copy only the token into a local PowerShell variable:
+### Direct request (PowerShell)
 
 ```powershell
 $token = '<access-token>'
-```
-
-2. Obtain the Base64 signing key from the project's user secrets without printing it:
-
-```powershell
-$keyLine = dotnet user-secrets list --project src/HackerNewsBestStories.Api | Where-Object { $_ -match '^Authentication:Schemes:Bearer:SigningKeys:\d+:Value = ' }
-$key = ($keyLine -split ' = ',2)[1]
-```
-
-Use a fresh development signing key if multiple issuers are present; do not share or commit tokens or keys. The CLI may update appsettings.Development.json with local issuer/audience settings; review git diff before committing.
-
-3. For Docker Compose, set JWT_SIGNING_KEY to the Base64 key in .env (or set $env:JWT_SIGNING_KEY = $key in the current PowerShell session). For Kubernetes, create the additional API-only Secret before applying manifests:
-
-```powershell
-kubectl create secret generic epapagno-jwt-secret --from-literal="JWT_SIGNING_KEY=$key" -n epapagno-hackernews
-```
-
-All API replicas must use the same key. The Worker does not receive it. For local .NET Development execution, the API reads the key directly from user secrets. Missing or invalid signing configuration prevents API startup.
-
-4. Test with and without a token:
-
-```powershell
-curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
 curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
 ```
 
-Use http://epapagno-hackernews.local for Kubernetes. In Development Swagger, select Authorize and paste the JWT without the Bearer prefix.
-
-This is a development authentication setup, also used in the isolated cloud lab described below, not an OAuth server or user-login system. HTTP is for isolated local testing; production requires HTTPS and a trusted identity provider with asymmetric signing and key rotation. Do not distribute the symmetric signing key to consumers.
-
-## Multi-scheme authentication and authorization
-
-The same protected stories endpoint supports three access modes through two ASP.NET Core JWT Bearer authentication schemes and a single authorization policy (`StoriesRead`). Existing development clients remain compatible while Microsoft Entra ID supports machine-to-machine and delegated user access.
-
-| Access mode | Authentication scheme | Signing algorithm | Required permission |
-| --- | --- | --- | --- |
-| Legacy development JWT | `Bearer` | HS256 | `scope: stories:read` |
-| OAuth 2.0 Client Credentials | `EntraId` | RS256 | `roles: Stories.Read` |
-| OAuth 2.0 Authorization Code with PKCE | `EntraId` | RS256 | `scp: Stories.Read.Delegated` |
-
-```mermaid
-flowchart TD
-    L["Development JWT"] --> B["Bearer - HS256"]
-    M["Client Credentials"] --> E["EntraId - RS256"]
-    U["Authorization Code + PKCE"] --> E
-    B --> S["Legacy scope"]
-    E --> R["Application role + M2M client ID"]
-    E --> D["Delegated scope + interactive client ID"]
-    S --> P["StoriesRead - OR"]
-    R --> P
-    D --> P
-    P --> A["Protected stories endpoint"]
-```
-
-Authentication validates the token signature, issuer, audience and lifetime. Authorization then requires an authenticated identity satisfying one complete branch of the policy; claims from different identities are not combined. The current Entra implementation expects v1.0 access tokens (issuer `https://sts.windows.net/<tenant-id>/`, audience `api://<api-client-id>`, client claim `appid`). It obtains public signing keys through the Entra authority metadata. The M2M branch explicitly rejects tokens containing `scp`; the delegated branch checks the space-separated scope and the separate interactive client ID.
-
-### Entra ID app registrations
-
-| Registration | Purpose | Permission |
-| --- | --- | --- |
-| `hackernews-api` | Protected resource, exposes application role and delegated scope | Defines both permissions |
-| `hackernews-client` | Confidential M2M client, Client Credentials using a client secret | Application role `Stories.Read` |
-| `hackernews-interactive-client` | Public client, Authorization Code with PKCE (S256), no client secret | Delegated scope `Stories.Read.Delegated` |
-
-The API registration exposes `api://<api-client-id>`. Grant the corresponding API permissions to each client and obtain consent as required by the tenant. Client Credentials requests use `api://<api-client-id>/.default`; interactive requests use `api://<api-client-id>/Stories.Read.Delegated`. For Postman browser authorization, register its exact callback URI (`https://oauth.pstmn.io/v1/browser-callback` in the tested setup) under Mobile and desktop applications. Both flows use the tenant-specific OAuth 2.0 v2.0 endpoints; the access token version is determined by the resource configuration, not the endpoint version.
-
-### Backend configuration
-
-Entra ID is opt-in. The existing legacy signing key remains mandatory. The interactive client ID is optional: leaving it empty disables delegated access without disabling M2M authentication. Use distinct client IDs for the two clients.
+### Request through APIM (PowerShell)
 
 ```powershell
-dotnet user-secrets set "EntraId:Enabled" "true" --project src/HackerNewsBestStories.Api
-dotnet user-secrets set "EntraId:TenantId" "<tenant-id>" --project src/HackerNewsBestStories.Api
-dotnet user-secrets set "EntraId:ApiClientId" "<api-client-id>" --project src/HackerNewsBestStories.Api
-dotnet user-secrets set "EntraId:ConsumerClientId" "<m2m-client-id>" --project src/HackerNewsBestStories.Api
-dotnet user-secrets set "EntraId:InteractiveClientId" "<interactive-client-id>" --project src/HackerNewsBestStories.Api
+$apimUrl = 'https://apim-hackernews.azure-api.net/hackernews'
+$token = '<access-token>'
+$subscriptionKey = '<subscription-key>'
+curl.exe -i -H "Authorization: Bearer $token" -H "Ocp-Apim-Subscription-Key: $subscriptionKey" "$apimUrl/v1/stories/best?limit=10"
 ```
 
-For Docker Compose and Easypanel, use the corresponding environment variables:
+The current gateway revision accepts the legacy JWT; revisions 3 and 4 demonstrate Entra Client Credentials and Authorization Code with PKCE respectively. See [Azure API Management](#azure-api-management-apim) for revision-specific instructions.
 
-```dotenv
-EntraId__Enabled=true
-EntraId__TenantId=<tenant-id>
-EntraId__ApiClientId=<api-client-id>
-EntraId__ConsumerClientId=<m2m-client-id>
-EntraId__InteractiveClientId=<interactive-client-id>
-```
+## Contents
 
-Both Compose files map these variables into the API container. Restart the application after changing configuration. No Entra client secret is needed by the backend to validate incoming tokens. Keep environment-specific identifiers outside tracked configuration and never commit access tokens, client secrets or signing keys. User Secrets are a local development configuration source, not an encrypted vault.
+- [Distributed architecture](#distributed-architecture)
+- [Technical decisions](#technical-decisions)
+- [API contract](#api-contract)
+- [Installation and deployment](#installation-and-deployment)
+- [JWT Bearer authentication](#jwt-bearer-authentication-local-development)
+- [Multi-scheme authentication and authorization](#multi-scheme-authentication-and-authorization)
+- [Azure API Management (educational lab)](#azure-api-management-apim)
+- [Data access and EF Core migrations](#data-access-and-ef-core-migrations)
+- [Testing](#testing)
+- [Known limitations](#known-limitations)
 
 ## Distributed architecture
 
@@ -283,112 +213,6 @@ flowchart TD
 
 The ingress controller and storage provisioner are cluster infrastructure; they are not installed by these application manifests.
 
-## Azure API Management (APIM)
-
-The cloud lab deploys Azure API Management (Consumption, Spain Central) as an API gateway in front of the ASP.NET Core API hosted on a Hostinger VPS with Easypanel and Docker Compose. APIM manages the public API contract, subscription-based access, throttling and JWT validation independently of the application.
-
-### Gateway architecture
-
-```mermaid
-flowchart TD
-    T["Development JWT issuer"] -.->|Access token| C["Postman / API consumers"]
-    EID["Microsoft Entra ID"] -.->|M2M or delegated access token| C
-    C -->|HTTPS - JWT + subscription key| G
-    subgraph AZ["Azure API Management - Consumption"]
-        G["API Gateway"] --> P["Products, subscriptions and rate limiting"]
-        P --> A["Revision-specific JWT validation and authorization"]
-        A --> V["Parameter validation and transformations"]
-        V --> B["Backend configuration"]
-        E["Revision 2 - experimental caching"] -.-> X["External Redis - not connected"]
-    end
-    B -->|HTTPS - forward JWT| VPS["VPS Hosting"]
-```
-
-APIM and the application validate the JWT independently. The gateway forwards the original Bearer token to the backend. The subscription key identifies an APIM subscription for product access and rate limiting; it is not a replacement for JWT authentication. Redis used by the application remains private to Docker and is not exposed as an APIM cache.
-
-### Products and traffic management
-
-| Product | Rate limit | Example subscriptions |
-| --- | --- | --- |
-| Hacker News Basic | 5 calls per 60 seconds | Client A, Client B |
-| Hacker News Premium | 50 calls per 60 seconds | Client C |
-
-Limits are applied per subscription through product-scoped policies, not per JWT or individual primary/secondary key. Clients A and B have independent counters. The Basic product exposes `X-RateLimit-Limit` and `X-RateLimit-Remaining`; throttled requests return HTTP 429 with `Retry-After`.
-
-### Public API contract
-
-Gateway base URL: `https://apim-hackernews.azure-api.net/hackernews`
-
-| Method | Path (relative to base URL) | Purpose |
-| --- | --- | --- |
-| GET | `/api/stories/best?qtyStories=10` | Original backend-compatible contract |
-| GET | `/v1/stories/best?limit=10` | Gateway-managed contract; integer limit 1–100, default 10 |
-| GET | `/v1/stories/summary?limit=10` | Reduced response containing id, title and score |
-
-The v1 stories operation validates parameters against the API schema, rewrites the URI to `/api/stories/best`, maps `limit` to `qtyStories` and removes the original parameter before forwarding. The summary operation uses a Liquid response transformation. The `/v1` path is defined manually; native APIM API version sets are not implemented yet.
-
-### Calling the gateway
-
-For the current revision, generate a short-lived JWT using the development authentication procedure above and the signing configuration shared by the lab backend and APIM. Obtain a subscription key from an authorized APIM subscription; do not commit or share credentials.
-
-PowerShell example:
-
-```powershell
-$apimUrl = 'https://apim-hackernews.azure-api.net/hackernews'
-$token = '<access-token>'
-$subscriptionKey = '<subscription-key>'
-
-curl.exe -i -H "Authorization: Bearer $token" -H "Ocp-Apim-Subscription-Key: $subscriptionKey" "$apimUrl/v1/stories/best?limit=5"
-```
-
-For Postman, configure collection variables `apimUrl`, `token`, `subscriptionKey` and `qtyStories` (for example, 5). Set Bearer Token authentication to `{{token}}`, add `Ocp-Apim-Subscription-Key: {{subscriptionKey}}` and send `GET {{apimUrl}}/v1/stories/best?limit={{qtyStories}}`. Keep actual tokens and keys local and out of shared exports.
-
-| Test | Expected result |
-| --- | --- |
-| Valid subscription, JWT and scope | HTTP 200 |
-| Missing or invalid JWT with valid subscription | HTTP 401 |
-| Valid JWT without stories:read | HTTP 403 |
-| Invalid limit on v1 stories operation | HTTP 400 |
-| Exceed product rate limit | HTTP 429 |
-
-### Policies and lifecycle
-
-- API scope: `validate-jwt` for legacy tokens or `validate-azure-ad-token` for Entra tokens; revision-specific permission and client checks; `set-backend-service`; error handling.
-- Product scope: subscription-based `rate-limit` policies for Basic and Premium.
-- Operation scope: `validate-parameters`, `rewrite-uri`, `set-query-parameter`, request/response headers and Liquid transformation where applicable.
-- Diagnostic headers on the v1 stories operation include `X-Request-Id`, `X-Product` and `X-API-Version`. APIM Trace can be used to inspect policy execution.
-- Revision 1 remains current. Revisions 3 and 4 isolate the Entra authorization flows; revision 2 remains an experimental external caching proof of concept.
-
-To target revision 2 explicitly, use `GET {{apimUrl}};rev=2/v1/stories/best?limit=5` with the same credentials. Both revision routes were tested before introducing experimental caching policies. The external Redis connection has not been configured; cache hits, misses and TTL have not been validated. Do not promote revision 2 as a working caching deployment.
-
-### Authentication by revision
-
-| Revision | Gateway validation | Required access mode |
-| --- | --- | --- |
-| 1 (current) | `validate-jwt` | Legacy JWT with `stories:read` |
-| 2 (experimental) | `validate-jwt` | Legacy JWT; external cache not connected |
-| 3 | `validate-azure-ad-token` | M2M client ID and application role `Stories.Read` |
-| 4 | `validate-azure-ad-token` | Interactive client ID and delegated scope `Stories.Read.Delegated` |
-
-For Entra revisions, APIM references tenant, audience and client IDs through Plain named values. It validates the token and allowed application ID, then checks the corresponding permission. The original access token is forwarded to the shared backend for independent authentication and authorization.
-
-Use the same subscription header for each revision and select the corresponding access token in Postman.
-
-| Request | Token | Expected result |
-| --- | --- | --- |
-| `GET {{apimUrl}}/v1/stories/best?limit=5` | Legacy JWT | 200 |
-| `GET {{apimUrl}};rev=3/v1/stories/best?limit=5` | Client Credentials | 200 |
-| `GET {{apimUrl}};rev=4/v1/stories/best?limit=5` | Authorization Code + PKCE | 200 |
-| Revision 3 | Interactive client token | 401 |
-| Revision 4 | M2M client token | 401 |
-| Matching revision and authenticated client, missing required permission | Valid token without permission | 403 |
-
-These are expected regression outcomes for a valid subscription, within its rate limit and with a healthy backend. The lab confirmed successful delegated access locally and after deployment; the table is not a record of automated regression execution.
-
-### Security boundaries
-
-Legacy HS256 tokens are retained for development and lab compatibility alongside Entra ID. The backend remains independently reachable over HTTPS, so APIM subscription limits and transformations are not enforced on direct backend requests. Backend access restrictions remain follow-up work. PKCE protects authorization-code exchange at the identity provider; APIM and the API validate the resulting access token, not the PKCE verifier. Detailed gateway errors are useful for lab diagnostics but should not expose internal details to production consumers. Never publish signing keys, client secrets or subscription keys.
-
 ## Technical decisions
 
 | Component | Rationale |
@@ -417,62 +241,37 @@ Defaults from the API options and appsettings.json:
 
 ASP.NET Core environment variables can override these settings using double underscores. Distributed snapshots remain available after logical expiry. Bounded concurrency is not a requests-per-second quota.
 
-## Data access and EF Core migrations
+## API contract
 
-### Project structure
+`GET /api/stories/best?qtyStories=10`
 
-| Project | Responsibility |
+- Request between 1 and 500 stories; fewer may be returned if the provider supplies fewer.
+- Ranking: score descending, publication time descending, ID ascending.
+- HTTP 401 for missing/invalid JWT, HTTP 403 for insufficient permissions.
+- HTTP 400 for invalid quantity; HTTP 503 when no usable snapshot can be obtained through the normal refresh path.
+- Response body remains a JSON array.
+
+```json
+[
+  {
+    "id": 123,
+    "title": "Example story",
+    "uri": "https://example.com/story",
+    "postedBy": "user",
+    "time": "2026-08-16T10:00:00+00:00",
+    "score": 123,
+    "commentCount": 42
+  }
+]
+```
+
+| Response header | Meaning |
 | --- | --- |
-| API | HTTP endpoints, ranking retrieval, distributed cache and message publication. |
-| Worker | Background message consumption and ranking persistence. |
-| Data | Shared EF Core entities, DbContext, repository and migrations. |
-| Tests | Unit and HTTP authentication tests. |
+| X-Data-Origin | Cache, Local (PostgreSQL), or External (Hacker News) |
+| X-Data-Fetched-At | Original retrieval timestamp in UTC |
+| X-Data-Is-Stale | Whether the freshness interval has elapsed |
 
-API and Worker depend on Data through the shared repository. Reads use RepeatableRead transactions; writes use Serializable transactions and ignore older or duplicate snapshots. Each operation uses its own DbContext.
-
-### PostgreSQL connection string
-
-Both the API and Worker configure Entity Framework Core using `GetConnectionString("Postgres")`. The configuration key is `ConnectionStrings:Postgres` in .NET configuration, or `ConnectionStrings__Postgres` as an environment variable.
-
-| Execution environment | PostgreSQL host | Port |
-| --- | --- | --- |
-| Docker Compose | postgres | 5432 |
-| Kubernetes | epapagno-postgres | 5432 |
-| Local .NET process | localhost | 5432, if PostgreSQL is exposed on that port |
-
-Docker Compose constructs the connection string for both services from the variables in .env:
-
-```yaml
-ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
-```
-
-For Kubernetes, set the following value in the epapagno-application-secret, replacing the placeholders with the credentials used by epapagno-postgres-secret:
-
-```text
-Host=epapagno-postgres;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>
-```
-
-For local .NET execution against a PostgreSQL instance reachable from the host, set the environment variable in the current PowerShell session:
-
-```powershell
-$env:ConnectionStrings__Postgres = 'Host=localhost;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>'
-```
-
-The current Compose file does not publish PostgreSQL's port to the host. A local .NET process therefore requires a separately reachable PostgreSQL instance or an explicit local port mapping. Do not use the Docker service hostname from a host-side process. Keep real credentials out of tracked configuration files and use the same credentials for the API, Worker and database. For existing PostgreSQL volumes, changing .env alone does not recreate users or reset passwords.
-
-### Initial migration and upgrade procedure
-
-The Worker runs Database.MigrateAsync() before it starts consuming Service Bus messages. The API does not run migrations.
-
-- On a fresh database, the initial migration creates stories and ranking_metadata.
-- On an existing database, it adopts the previous tables without dropping data, provided their schema matches the previous release. Back up the database and verify the schema before upgrading.
-- EF Core records the applied migration in __EFMigrationsHistory. The initial migration contains compatibility DDL (CREATE TABLE IF NOT EXISTS); runtime ranking reads and writes no longer contain handwritten SQL.
-- Automatic rollback of this initial adoption migration is intentionally unsupported. Restore a verified backup if a rollback is required.
-- Keep exactly one migration-running Worker and avoid overlapping Worker deployments (EF Core 8). PostgreSQL must be reachable and the configured database user must have schema creation/alteration permissions. A failed migration prevents the consumer from starting.
-
-Do not remove the PostgreSQL volume or PVC merely to apply a migration. The existing connection string key remains ConnectionStrings__Postgres. No EF CLI installation is required to run the included migration.
-
-## Getting started
+## Installation and deployment
 
 Run from the repository root in PowerShell. Requirements: .NET 8 SDK, Docker Desktop, and (for Kubernetes) kubectl and Helm. Stop if a step fails.
 
@@ -660,6 +459,271 @@ Do not delete PostgreSQL volumes or PVCs to resolve broker failures. Emulator SQ
 ### Swagger
 
 Enabled only in Development. Use /swagger on the API port. Kubernetes Ingress routes only /api/stories; use a temporary Service port-forward for Swagger.
+
+## JWT Bearer authentication (local development)
+
+The legacy development authentication option requires a signed JWT with issuer dotnet-user-jwts, audience hackernews-api and scope stories:read. Invalid or missing tokens return HTTP 401; valid tokens without the required scope return HTTP 403. Health endpoints remain anonymous.
+
+1. Generate a development token on the host:
+
+```powershell
+dotnet user-jwts create --project src/HackerNewsBestStories.Api --issuer dotnet-user-jwts --audience hackernews-api --scope stories:read --valid-for 1h
+```
+
+Copy only the token into a local PowerShell variable:
+
+```powershell
+$token = '<access-token>'
+```
+
+2. Obtain the Base64 signing key from the project's user secrets without printing it:
+
+```powershell
+$keyLine = dotnet user-secrets list --project src/HackerNewsBestStories.Api | Where-Object { $_ -match '^Authentication:Schemes:Bearer:SigningKeys:\d+:Value = ' }
+$key = ($keyLine -split ' = ',2)[1]
+```
+
+Use a fresh development signing key if multiple issuers are present; do not share or commit tokens or keys. The CLI may update appsettings.Development.json with local issuer/audience settings; review git diff before committing.
+
+3. For Docker Compose, set JWT_SIGNING_KEY to the Base64 key in .env (or set $env:JWT_SIGNING_KEY = $key in the current PowerShell session). For Kubernetes, create the additional API-only Secret before applying manifests:
+
+```powershell
+kubectl create secret generic epapagno-jwt-secret --from-literal="JWT_SIGNING_KEY=$key" -n epapagno-hackernews
+```
+
+All API replicas must use the same key. The Worker does not receive it. For local .NET Development execution, the API reads the key directly from user secrets. Missing or invalid signing configuration prevents API startup.
+
+4. Test with and without a token:
+
+```powershell
+curl.exe -i "http://localhost:8081/api/stories/best?qtyStories=10"
+curl.exe -i -H "Authorization: Bearer $token" "http://localhost:8081/api/stories/best?qtyStories=10"
+```
+
+Use http://epapagno-hackernews.local for Kubernetes. In Development Swagger, select Authorize and paste the JWT without the Bearer prefix.
+
+This is a development authentication setup, also used in the isolated cloud lab described below, not an OAuth server or user-login system. HTTP is for isolated local testing; production requires HTTPS and a trusted identity provider with asymmetric signing and key rotation. Do not distribute the symmetric signing key to consumers.
+
+## Multi-scheme authentication and authorization
+
+The same protected stories endpoint supports three access modes through two ASP.NET Core JWT Bearer authentication schemes and a single authorization policy (`StoriesRead`). Existing development clients remain compatible while Microsoft Entra ID supports machine-to-machine and delegated user access.
+
+| Access mode | Authentication scheme | Signing algorithm | Required permission |
+| --- | --- | --- | --- |
+| Legacy development JWT | `Bearer` | HS256 | `scope: stories:read` |
+| OAuth 2.0 Client Credentials | `EntraId` | RS256 | `roles: Stories.Read` |
+| OAuth 2.0 Authorization Code with PKCE | `EntraId` | RS256 | `scp: Stories.Read.Delegated` |
+
+```mermaid
+flowchart TD
+    L["Development JWT"] --> B["Bearer - HS256"]
+    M["Client Credentials"] --> E["EntraId - RS256"]
+    U["Authorization Code + PKCE"] --> E
+    B --> S["Legacy scope"]
+    E --> R["Application role + M2M client ID"]
+    E --> D["Delegated scope + interactive client ID"]
+    S --> P["StoriesRead - OR"]
+    R --> P
+    D --> P
+    P --> A["Protected stories endpoint"]
+```
+
+Authentication validates the token signature, issuer, audience and lifetime. Authorization then requires an authenticated identity satisfying one complete branch of the policy; claims from different identities are not combined. The current Entra implementation expects v1.0 access tokens (issuer `https://sts.windows.net/<tenant-id>/`, audience `api://<api-client-id>`, client claim `appid`). It obtains public signing keys through the Entra authority metadata. The M2M branch explicitly rejects tokens containing `scp`; the delegated branch checks the space-separated scope and the separate interactive client ID.
+
+### Entra ID app registrations
+
+| Registration | Purpose | Permission |
+| --- | --- | --- |
+| `hackernews-api` | Protected resource, exposes application role and delegated scope | Defines both permissions |
+| `hackernews-client` | Confidential M2M client, Client Credentials using a client secret | Application role `Stories.Read` |
+| `hackernews-interactive-client` | Public client, Authorization Code with PKCE (S256), no client secret | Delegated scope `Stories.Read.Delegated` |
+
+The API registration exposes `api://<api-client-id>`. Grant the corresponding API permissions to each client and obtain consent as required by the tenant. Client Credentials requests use `api://<api-client-id>/.default`; interactive requests use `api://<api-client-id>/Stories.Read.Delegated`. For Postman browser authorization, register its exact callback URI (`https://oauth.pstmn.io/v1/browser-callback` in the tested setup) under Mobile and desktop applications. Both flows use the tenant-specific OAuth 2.0 v2.0 endpoints; the access token version is determined by the resource configuration, not the endpoint version.
+
+### Backend configuration
+
+Entra ID is opt-in. The existing legacy signing key remains mandatory. The interactive client ID is optional: leaving it empty disables delegated access without disabling M2M authentication. Use distinct client IDs for the two clients.
+
+```powershell
+dotnet user-secrets set "EntraId:Enabled" "true" --project src/HackerNewsBestStories.Api
+dotnet user-secrets set "EntraId:TenantId" "<tenant-id>" --project src/HackerNewsBestStories.Api
+dotnet user-secrets set "EntraId:ApiClientId" "<api-client-id>" --project src/HackerNewsBestStories.Api
+dotnet user-secrets set "EntraId:ConsumerClientId" "<m2m-client-id>" --project src/HackerNewsBestStories.Api
+dotnet user-secrets set "EntraId:InteractiveClientId" "<interactive-client-id>" --project src/HackerNewsBestStories.Api
+```
+
+For Docker Compose and Easypanel, use the corresponding environment variables:
+
+```dotenv
+EntraId__Enabled=true
+EntraId__TenantId=<tenant-id>
+EntraId__ApiClientId=<api-client-id>
+EntraId__ConsumerClientId=<m2m-client-id>
+EntraId__InteractiveClientId=<interactive-client-id>
+```
+
+Both Compose files map these variables into the API container. Restart the application after changing configuration. No Entra client secret is needed by the backend to validate incoming tokens. Keep environment-specific identifiers outside tracked configuration and never commit access tokens, client secrets or signing keys. User Secrets are a local development configuration source, not an encrypted vault.
+
+## Azure API Management (APIM)
+
+Azure API Management is an optional gateway implemented for educational, hands-on purposes. It demonstrates API governance, security policies, subscription-based access, throttling, transformations and revisions without changing the core application. The cloud lab uses APIM Consumption (Spain Central) in front of the ASP.NET Core API hosted on a Hostinger VPS with Easypanel and Docker Compose. APIM is not required to install or consume the API directly.
+
+### Gateway architecture
+
+```mermaid
+flowchart TD
+    T["Development JWT issuer"] -.->|Access token| C["Postman / API consumers"]
+    EID["Microsoft Entra ID"] -.->|M2M or delegated access token| C
+    C -->|HTTPS - JWT + subscription key| G
+    subgraph AZ["Azure API Management - Consumption"]
+        G["API Gateway"] --> P["Products, subscriptions and rate limiting"]
+        P --> A["Revision-specific JWT validation and authorization"]
+        A --> V["Parameter validation and transformations"]
+        V --> B["Backend configuration"]
+        E["Revision 2 - experimental caching"] -.-> X["External Redis - not connected"]
+    end
+    B -->|HTTPS - forward JWT| VPS["VPS Hosting"]
+```
+
+APIM and the application validate the JWT independently. The gateway forwards the original Bearer token to the backend. The subscription key identifies an APIM subscription for product access and rate limiting; it is not a replacement for JWT authentication. Redis used by the application remains private to Docker and is not exposed as an APIM cache.
+
+### Products and traffic management
+
+| Product | Rate limit | Example subscriptions |
+| --- | --- | --- |
+| Hacker News Basic | 5 calls per 60 seconds | Client A, Client B |
+| Hacker News Premium | 50 calls per 60 seconds | Client C |
+
+Limits are applied per subscription through product-scoped policies, not per JWT or individual primary/secondary key. Clients A and B have independent counters. The Basic product exposes `X-RateLimit-Limit` and `X-RateLimit-Remaining`; throttled requests return HTTP 429 with `Retry-After`.
+
+### Gateway API contract
+
+Gateway base URL: `https://apim-hackernews.azure-api.net/hackernews`
+
+| Method | Path (relative to base URL) | Purpose |
+| --- | --- | --- |
+| GET | `/api/stories/best?qtyStories=10` | Original backend-compatible contract |
+| GET | `/v1/stories/best?limit=10` | Gateway-managed contract; integer limit 1–100, default 10 |
+| GET | `/v1/stories/summary?limit=10` | Reduced response containing id, title and score |
+
+The v1 stories operation validates parameters against the API schema, rewrites the URI to `/api/stories/best`, maps `limit` to `qtyStories` and removes the original parameter before forwarding. The summary operation uses a Liquid response transformation. The `/v1` path is defined manually; native APIM API version sets are not implemented yet.
+
+### Calling the gateway
+
+For the current revision, generate a short-lived JWT using the development authentication procedure above and the signing configuration shared by the lab backend and APIM. Obtain a subscription key from an authorized APIM subscription; do not commit or share credentials.
+
+PowerShell example:
+
+```powershell
+$apimUrl = 'https://apim-hackernews.azure-api.net/hackernews'
+$token = '<access-token>'
+$subscriptionKey = '<subscription-key>'
+
+curl.exe -i -H "Authorization: Bearer $token" -H "Ocp-Apim-Subscription-Key: $subscriptionKey" "$apimUrl/v1/stories/best?limit=5"
+```
+
+For Postman, configure collection variables `apimUrl`, `token`, `subscriptionKey` and `qtyStories` (for example, 5). Set Bearer Token authentication to `{{token}}`, add `Ocp-Apim-Subscription-Key: {{subscriptionKey}}` and send `GET {{apimUrl}}/v1/stories/best?limit={{qtyStories}}`. Keep actual tokens and keys local and out of shared exports.
+
+| Test | Expected result |
+| --- | --- |
+| Valid subscription, JWT and scope | HTTP 200 |
+| Missing or invalid JWT with valid subscription | HTTP 401 |
+| Valid JWT without stories:read | HTTP 403 |
+| Invalid limit on v1 stories operation | HTTP 400 |
+| Exceed product rate limit | HTTP 429 |
+
+### Policies and lifecycle
+
+- API scope: `validate-jwt` for legacy tokens or `validate-azure-ad-token` for Entra tokens; revision-specific permission and client checks; `set-backend-service`; error handling.
+- Product scope: subscription-based `rate-limit` policies for Basic and Premium.
+- Operation scope: `validate-parameters`, `rewrite-uri`, `set-query-parameter`, request/response headers and Liquid transformation where applicable.
+- Diagnostic headers on the v1 stories operation include `X-Request-Id`, `X-Product` and `X-API-Version`. APIM Trace can be used to inspect policy execution.
+- Revision 1 remains current. Revisions 3 and 4 isolate the Entra authorization flows; revision 2 remains an experimental external caching proof of concept.
+
+To target revision 2 explicitly, use `GET {{apimUrl}};rev=2/v1/stories/best?limit=5` with the same credentials. Both revision routes were tested before introducing experimental caching policies. The external Redis connection has not been configured; cache hits, misses and TTL have not been validated. Do not promote revision 2 as a working caching deployment.
+
+### Authentication by revision
+
+| Revision | Gateway validation | Required access mode |
+| --- | --- | --- |
+| 1 (current) | `validate-jwt` | Legacy JWT with `stories:read` |
+| 2 (experimental) | `validate-jwt` | Legacy JWT; external cache not connected |
+| 3 | `validate-azure-ad-token` | M2M client ID and application role `Stories.Read` |
+| 4 | `validate-azure-ad-token` | Interactive client ID and delegated scope `Stories.Read.Delegated` |
+
+For Entra revisions, APIM references tenant, audience and client IDs through Plain named values. It validates the token and allowed application ID, then checks the corresponding permission. The original access token is forwarded to the shared backend for independent authentication and authorization.
+
+Use the same subscription header for each revision and select the corresponding access token in Postman.
+
+| Request | Token | Expected result |
+| --- | --- | --- |
+| `GET {{apimUrl}}/v1/stories/best?limit=5` | Legacy JWT | 200 |
+| `GET {{apimUrl}};rev=3/v1/stories/best?limit=5` | Client Credentials | 200 |
+| `GET {{apimUrl}};rev=4/v1/stories/best?limit=5` | Authorization Code + PKCE | 200 |
+| Revision 3 | Interactive client token | 401 |
+| Revision 4 | M2M client token | 401 |
+| Matching revision and authenticated client, missing required permission | Valid token without permission | 403 |
+
+These are expected regression outcomes for a valid subscription, within its rate limit and with a healthy backend. The lab confirmed successful delegated access locally and after deployment; the table is not a record of automated regression execution.
+
+### Security boundaries
+
+Legacy HS256 tokens are retained for development and lab compatibility alongside Entra ID. The backend remains independently reachable over HTTPS, so APIM subscription limits and transformations are not enforced on direct backend requests. Backend access restrictions remain follow-up work. PKCE protects authorization-code exchange at the identity provider; APIM and the API validate the resulting access token, not the PKCE verifier. Detailed gateway errors are useful for lab diagnostics but should not expose internal details to production consumers. Never publish signing keys, client secrets or subscription keys.
+
+## Data access and EF Core migrations
+
+### Project structure
+
+| Project | Responsibility |
+| --- | --- |
+| API | HTTP endpoints, ranking retrieval, distributed cache and message publication. |
+| Worker | Background message consumption and ranking persistence. |
+| Data | Shared EF Core entities, DbContext, repository and migrations. |
+| Tests | Unit and HTTP authentication tests. |
+
+API and Worker depend on Data through the shared repository. Reads use RepeatableRead transactions; writes use Serializable transactions and ignore older or duplicate snapshots. Each operation uses its own DbContext.
+
+### PostgreSQL connection string
+
+Both the API and Worker configure Entity Framework Core using `GetConnectionString("Postgres")`. The configuration key is `ConnectionStrings:Postgres` in .NET configuration, or `ConnectionStrings__Postgres` as an environment variable.
+
+| Execution environment | PostgreSQL host | Port |
+| --- | --- | --- |
+| Docker Compose | postgres | 5432 |
+| Kubernetes | epapagno-postgres | 5432 |
+| Local .NET process | localhost | 5432, if PostgreSQL is exposed on that port |
+
+Docker Compose constructs the connection string for both services from the variables in .env:
+
+```yaml
+ConnectionStrings__Postgres: Host=postgres;Database=${POSTGRES_DB};Username=${POSTGRES_USER};Password=${POSTGRES_PASSWORD}
+```
+
+For Kubernetes, set the following value in the epapagno-application-secret, replacing the placeholders with the credentials used by epapagno-postgres-secret:
+
+```text
+Host=epapagno-postgres;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>
+```
+
+For local .NET execution against a PostgreSQL instance reachable from the host, set the environment variable in the current PowerShell session:
+
+```powershell
+$env:ConnectionStrings__Postgres = 'Host=localhost;Port=5432;Database=<database_name>;Username=<database_username>;Password=<database_password>'
+```
+
+The current Compose file does not publish PostgreSQL's port to the host. A local .NET process therefore requires a separately reachable PostgreSQL instance or an explicit local port mapping. Do not use the Docker service hostname from a host-side process. Keep real credentials out of tracked configuration files and use the same credentials for the API, Worker and database. For existing PostgreSQL volumes, changing .env alone does not recreate users or reset passwords.
+
+### Initial migration and upgrade procedure
+
+The Worker runs Database.MigrateAsync() before it starts consuming Service Bus messages. The API does not run migrations.
+
+- On a fresh database, the initial migration creates stories and ranking_metadata.
+- On an existing database, it adopts the previous tables without dropping data, provided their schema matches the previous release. Back up the database and verify the schema before upgrading.
+- EF Core records the applied migration in __EFMigrationsHistory. The initial migration contains compatibility DDL (CREATE TABLE IF NOT EXISTS); runtime ranking reads and writes no longer contain handwritten SQL.
+- Automatic rollback of this initial adoption migration is intentionally unsupported. Restore a verified backup if a rollback is required.
+- Keep exactly one migration-running Worker and avoid overlapping Worker deployments (EF Core 8). PostgreSQL must be reachable and the configured database user must have schema creation/alteration permissions. A failed migration prevents the consumer from starting.
+
+Do not remove the PostgreSQL volume or PVC merely to apply a migration. The existing connection string key remains ConnectionStrings__Postgres. No EF CLI installation is required to run the included migration.
 
 ## Testing
 
