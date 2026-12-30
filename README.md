@@ -49,6 +49,19 @@ The API serves a shared ranking from Redis, falls back to PostgreSQL when necess
 | Microsoft Entra ID | OAuth 2.0 token issuance |
 | Azure API Management | Optional educational gateway |
 
+## Design Decisions & Assumptions
+
+- **Availability over strict freshness:** stale rankings are acceptable while a coordinated background refresh runs.
+- **Demand-driven refresh:** data is considered fresh for six hours; refreshes are triggered by requests rather than a periodic job.
+- **Distributed coordination:** Redis leases prevent concurrent refreshes across API replicas.
+- **Resilience:** PostgreSQL and in-process caching provide fallback mechanisms when Redis is unavailable.
+- **Eventual consistency:** persistence is decoupled from HTTP requests through asynchronous messaging.
+- **Idempotency:** duplicate or older snapshots do not overwrite newer persisted data.
+- **Infrastructure independence:** the core API works independently of Azure API Management.
+- **Educational scope:** Kubernetes, APIM and Microsoft Entra ID explore orchestration, API governance and authentication patterns.
+
+For implementation details, trade-offs and known limitations, see [Architecture](docs/architecture.md).
+
 ## Installation
 
 Requirements: .NET 8 SDK, Docker Desktop and PowerShell. For Kubernetes, also install kubectl and Helm.
